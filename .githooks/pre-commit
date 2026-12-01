@@ -1,0 +1,4 @@
+#!/bin/sh
+# wHACKiest: pre-commit hook. Skip once with WHACK_SKIP=1 or git commit --no-verify.
+command -v node >/dev/null 2>&1 || exit 0
+exec node "$(git rev-parse --show-toplevel)/tools/whack/hook.mjs" pre-commit "$@"

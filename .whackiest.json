@@ -1,0 +1,9 @@
+{
+  "name": "KoiPilot",
+  "event": "wHACKiest 2026 · CodeRIT, MSRIT",
+  "track": "Track 2 — Beyond the Browser",
+  "team": "Shared 21",
+  "problemStatement": "docs/PROBLEM_STATEMENT.md",
+  "readme": "README.md",
+  "ignore": ["tools/whack", ".githooks", ".github"]
+}

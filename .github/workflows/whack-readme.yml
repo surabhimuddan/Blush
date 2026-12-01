@@ -1,0 +1,56 @@
+name: wHACKiest README
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "**/*.png"
+      - "**/*.jpg"
+      - "**/*.gif"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: whack-readme-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  readme:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 200
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check the commit convention
+        run: |
+          bad=$(git log -n 20 --no-merges --format='%s' | grep -Ev '^(whack|unbreak|polish|brainwave|experiment|blueprint|scribble|tune|checkpoint): |^(Merge |Revert |Initial commit)' || true)
+          if [ -n "$bad" ]; then
+            echo "::warning::Commits without a wHACKiest prefix:"
+            echo "$bad"
+          fi
+
+      - name: Regenerate README
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: node tools/whack/readme.mjs --write
+
+      - name: Commit README
+        run: |
+          if git diff --quiet -- README.md; then
+            echo "README is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "scribble: refresh README from project contents"
+          git push

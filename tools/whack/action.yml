@@ -1,0 +1,29 @@
+name: wHACKiest README
+description: Generate and maintain a project-specific README from the code and the hackathon problem statement.
+inputs:
+  groq-api-key:
+    description: Optional. Lets a model write the one-line pitch. Everything else works without it.
+    required: false
+    default: ""
+  commit:
+    description: Commit and push README changes.
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Regenerate README
+      shell: bash
+      env:
+        GROQ_API_KEY: ${{ inputs.groq-api-key }}
+      run: node "${{ github.action_path }}/readme.mjs" --write
+    - name: Commit README
+      if: inputs.commit == 'true'
+      shell: bash
+      run: |
+        if git diff --quiet -- README.md; then exit 0; fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add README.md
+        git commit -m "scribble: refresh README from project contents"
+        git push
