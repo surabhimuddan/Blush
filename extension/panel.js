@@ -173,7 +173,30 @@ async function askQuestion() {
   }
 }
 
+// Demo token: saved per browser profile, so every new device or Google account pastes it once.
+const tokenInput = document.querySelector("#token");
+const tokenStatus = document.querySelector("#token-status");
+const settings = document.querySelector("#settings");
+
+async function showTokenState() {
+  if (!globalThis.chrome?.storage?.local || !tokenStatus) return;
+  const { demoToken } = await chrome.storage.local.get("demoToken");
+  tokenStatus.textContent = demoToken ? "Token saved on this device." : "No token on this device yet. Paste it to use KoiPilot.";
+  if (!demoToken && settings) settings.open = true;
+}
+
+document.querySelector("#save-token")?.addEventListener("click", async () => {
+  const value = tokenInput.value.trim();
+  if (!value) { tokenStatus.textContent = "Paste the token first."; return; }
+  await chrome.storage.local.set({ demoToken: value });
+  await chrome.storage.session?.remove?.("demoToken");
+  tokenInput.value = "";
+  tokenStatus.textContent = "Token saved on this device.";
+  settings.open = false;
+});
+
 if (runtime?.id) {
+  void showTokenState();
   runtime.onMessage.addListener(showUpdate);
   startButton.disabled = false;
   askButton.disabled = false;

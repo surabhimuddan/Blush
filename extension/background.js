@@ -228,6 +228,7 @@ async function api(path, body) {
 }
 
 function errorText(e) {
+  if (e && e.status === 401) return "This device has no valid demo token. Open Settings at the bottom of the panel and paste it.";
   if (e && e.network) return "Can't reach the KoiPilot backend. Press Repeat to try again.";
   return `Backend error: ${str(e && e.message, 120)}. Press Repeat to try again.`;
 }

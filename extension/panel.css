@@ -21,7 +21,8 @@ h1 {
 }
 
 form,
-section {
+section,
+details {
   margin-bottom: 12px;
   padding: 16px;
   border: 1px solid #ded6eb;
@@ -85,4 +86,13 @@ h2 {
 #planning-calls,
 #verified-runs {
   font-weight: 700;
+}
+details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+details[open] {
+  display: grid;
+  gap: 8px;
 }

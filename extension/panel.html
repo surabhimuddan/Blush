@@ -26,6 +26,14 @@
       <button id="stop" type="button" disabled>Stop</button>
     </section>
 
+    <details id="settings">
+      <summary>Settings</summary>
+      <label for="token">Demo token</label>
+      <input id="token" type="password" autocomplete="off" placeholder="Paste the team's demo token">
+      <button id="save-token" type="button">Save token on this device</button>
+      <p id="token-status" role="status"></p>
+    </details>
+
     <p>Planning calls: <output id="planning-calls">0</output></p>
     <p>Verified runs: <output id="verified-runs">0</output></p>
   </main>
