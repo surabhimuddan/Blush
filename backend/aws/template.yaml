@@ -1,0 +1,198 @@
+
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Blush AWS backend
+
+Parameters:
+  DemoTokenParameterName:
+    Type: String
+    AllowedPattern: '/[A-Za-z0-9_./-]+'
+    Description: Name of a standard SSM SecureString using the default SSM key
+
+  BedrockCallLimit:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 1000
+    Description: Total inference attempts allowed by this stack's route table
+
+  BedrockModelId:
+    Type: String
+    Description: Bedrock model ID enabled in the selected AWS region
+
+  ElevenLabsKeyParameter:
+    Type: String
+    Default: ''
+    AllowedPattern: '(/[A-Za-z0-9_./-]+)?'
+    Description: Optional standard SSM SecureString path for the ElevenLabs API key
+
+  ElevenLabsVoiceId:
+    Type: String
+    Default: ''
+    AllowedPattern: '[A-Za-z0-9]{0,64}'
+
+  ElevenLabsCallLimit:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 1000
+    Description: Total voice attempts allowed by this stack's route table
+
+  BedrockInvokeArns:
+    Type: CommaDelimitedList
+    AllowedPattern: 'arn:[^:]+:bedrock:[^:]+:[^:]*:[A-Za-z0-9_./:-]+'
+    Description: Exact model ARN or inference profile and destination model ARNs
+
+Conditions:
+  HasElevenLabsKey: !Not [!Equals [!Ref ElevenLabsKeyParameter, '']]
+
+Resources:
+  BlushHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 5
+        ThrottlingRateLimit: 2
+  BlushRouteMemory:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 10
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
+  BlushLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: BlushBackendAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: RouteMemoryAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt BlushRouteMemory.Arn
+
+              - Sid: ReadDemoToken
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DemoTokenParameterName}
+                  - !If
+                    - HasElevenLabsKey
+                    - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ElevenLabsKeyParameter}
+                    - !Ref AWS::NoValue
+
+              - Sid: InvokeConfiguredBedrockModel
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource: !Ref BedrockInvokeArns
+
+  BlushBackendFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: blush-backend
+      Runtime: nodejs22.x
+      Handler: index.handler
+      CodeUri: ./
+      Role: !GetAtt BlushLambdaRole.Arn
+      Timeout: 22
+      MemorySize: 256
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          ROUTES_TABLE: !Ref BlushRouteMemory
+          DEMO_TOKEN_PARAMETER_NAME: !Ref DemoTokenParameterName
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_CALL_LIMIT: !Ref BedrockCallLimit
+          ELEVENLABS_KEY_PARAMETER: !Ref ElevenLabsKeyParameter
+          ELEVENLABS_VOICE_ID: !Ref ElevenLabsVoiceId
+          ELEVENLABS_CALL_LIMIT: !Ref ElevenLabsCallLimit
+      Events:
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlushHttpApi
+            Path: /health
+            Method: GET
+            PayloadFormatVersion: "2.0"
+
+        Path:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlushHttpApi
+            Path: /path
+            Method: POST
+            PayloadFormatVersion: "2.0"
+
+        Next:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlushHttpApi
+            Path: /next
+            Method: POST
+            PayloadFormatVersion: "2.0"
+
+        Complete:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlushHttpApi
+            Path: /complete
+            Method: POST
+            PayloadFormatVersion: "2.0"
+
+        Ask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlushHttpApi
+            Path: /ask
+            Method: POST
+            PayloadFormatVersion: "2.0"
+
+        Voice:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlushHttpApi
+            Path: /voice
+            Method: POST
+            PayloadFormatVersion: "2.0"
+
+  BlushBackendLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${BlushBackendFunction}
+      RetentionInDays: 7
+
+Outputs:
+  BlushApiBaseUrl:
+    Description: AWS API URL for later cutover
+    Value: !Sub https://${BlushHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}

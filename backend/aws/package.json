@@ -1,0 +1,14 @@
+
+{
+  "name": "blush-aws-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AWS backend source for the Blush browser extension",
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.900.0",
+    "@aws-sdk/client-dynamodb": "^3.900.0",
+    "@aws-sdk/lib-dynamodb": "^3.900.0",
+    "@aws-sdk/client-ssm": "^3.900.0"
+  }
+}

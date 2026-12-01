@@ -23,7 +23,7 @@
     "type": "module"
   },
   "permissions": ["sidePanel", "storage", "activeTab", "scripting"],
-  "host_permissions": ["https://koipilot-backend.koipolot-blush.workers.dev/*"],
+  "host_permissions": ["https://vkie9ekrr3.execute-api.ap-southeast-2.amazonaws.com/*"],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
