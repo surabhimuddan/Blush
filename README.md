@@ -6,7 +6,7 @@ Prarthana had the instructions open during a Google Cloud Arcade lab and still c
 <!-- whack:start id=snapshot -->
 ## At a glance
 
-> Open Blush’s floating pixel-art pond to ask about the current page.
+> Blush the pixel fish shows you where to click, checks it worked, and remembers it.
 
 | | |
 |---|---|
@@ -16,9 +16,9 @@ Prarthana had the instructions open during a Google Cloud Arcade lab and still c
 | Stack | AWS SDK for JavaScript v3, Chrome extension (Manifest V3), AWS SAM, Amazon API Gateway, AWS Lambda (nodejs22.x), Amazon DynamoDB, AWS Systems Manager Parameter Store, Groq (LLM inference) |
 | AI | Groq (LLM inference), ElevenLabs (text-to-speech), `eleven_flash_v2_5` |
 | Interfaces | Chrome side panel + on-page guide · 6 HTTP endpoints |
-| Codebase | JavaScript (22), CSS (3), HTML (3) · 1 test file |
+| Codebase | JavaScript (23), HTML (4), CSS (3) · 1 test file |
 
-<!-- whack:facts=95caee48d3f7 -->
+<!-- whack:facts=c206e8e2e0d1 -->
 <!-- whack:end id=snapshot -->
 
 ## What makes a route worth remembering?
@@ -104,7 +104,7 @@ the same "where is the setting?" question is planned from scratch again and agai
 ```mermaid
 flowchart LR
   user([User])
-  ext["Chrome extension<br/>on-page guide · service worker"]
+  ext["Chrome extension<br/>side panel · on-page guide · service worker"]
   user --> ext
   api["Amazon API Gateway"]
   fn["AWS Lambda"]
@@ -121,9 +121,10 @@ flowchart LR
 ```
 
 1. **On the page:** [`page-reader.js`](extension/page-reader.js): Reads the page's visible controls as semantic data. (4 content scripts)
-2. **Backend:** API Gateway → Lambda in [`backend/aws`](backend/aws), serving `/ask`, `/complete`, `/health`, `/next`, `/path`, `/voice`.
-3. **AI:** Groq (LLM inference) and ElevenLabs (text-to-speech), called from the backend so keys never ship in the client.
-4. **Memory:** results are stored in DynamoDB so later runs can reuse them.
+2. **Side panel:** the user types a goal in [`extension/panel.html`](extension/panel.html).
+3. **Backend:** API Gateway → Lambda in [`backend/aws`](backend/aws), serving `/ask`, `/complete`, `/health`, `/next`, `/path`, `/voice`.
+4. **AI:** Groq (LLM inference) and ElevenLabs (text-to-speech), called from the backend so keys never ship in the client.
+5. **Memory:** results are stored in DynamoDB so later runs can reuse them.
 <!-- whack:end id=architecture -->
 
 <!-- whack:start id=permissions -->
@@ -131,10 +132,12 @@ flowchart LR
 
 | Permission | Why it is needed |
 |---|---|
+| `sidePanel` | Shows the side panel where you type a goal |
 | `storage` | Keeps run state and settings in the browser |
 | `activeTab` | Works only on the tab you start a task in |
 | `scripting` | Adds the on-page guide to the current tab |
 | `https://vkie9ekrr3.execute-api.ap-southeast-2.amazonaws.com/*` | Calls only this backend host (vkie9ekrr3.execute-api.ap-southeast-2.amazonaws.com) |
+| `<all_urls>` | Calls only this backend host (<all_urls>) |
 | content scripts | `page-reader.js`, `verifiers.js`, `overlay.js`, `content.js` read visible controls on pages you open |
 
 Declared in [`extension/manifest.json`](extension/manifest.json).
@@ -178,7 +181,7 @@ cd backend && node mock.mjs
 
 Models referenced in code: `eleven_flash_v2_5` ([`backend/aws/voice.mjs`](backend/aws/voice.mjs)).
 
-Configured through `AI_KEY_PARAMETER`, `AI_MODEL_ID`, `BEDROCK_MODEL_ID`, `ELEVENLABS_KEY_PARAMETER`, `ELEVENLABS_VOICE_ID`, so the provider or model can change without code edits.
+Configured through `AI_KEY_PARAMETER`, `AI_MODEL_ID`, `BEDROCK_MODEL_ID`, `ELEVENLABS_KEY_PARAMETER`, `ELEVENLABS_VOICE_ID`, `VISION_MODEL_ID`, so the provider or model can change without code edits.
 
 **What is sent:** Form values never leave the browser; only control roles and labels are sent.
 <!-- whack:end id=ai -->
@@ -197,6 +200,7 @@ Configured through `AI_KEY_PARAMETER`, `AI_MODEL_ID`, `BEDROCK_MODEL_ID`, `ELEVE
 | `ELEVENLABS_KEY_PARAMETER` | Name of an SSM SecureString (the secret itself stays in AWS) | [`backend/aws/template.yaml`](backend/aws/template.yaml) |
 | `ELEVENLABS_VOICE_ID` | Voice selection | [`backend/aws/template.yaml`](backend/aws/template.yaml) |
 | `ROUTES_TABLE` | Database table name | [`backend/aws/template.yaml`](backend/aws/template.yaml) |
+| `VISION_MODEL_ID` | Model identifier | [`backend/aws/bedrock.mjs`](backend/aws/bedrock.mjs) |
 <!-- whack:end id=configuration -->
 
 <!-- whack:start id=tech -->
@@ -214,7 +218,8 @@ Configured through `AI_KEY_PARAMETER`, `AI_MODEL_ID`, `BEDROCK_MODEL_ID`, `ELEVE
 | Groq (LLM inference) | AI | [`backend/aws/bedrock.mjs`](backend/aws/bedrock.mjs) |
 | ElevenLabs (text-to-speech) | AI | [`backend/aws/voice.mjs`](backend/aws/voice.mjs) |
 | Chrome Extension APIs | Client | [`extension/background-core.js`](extension/background-core.js) |
-| HTML Canvas | Client | [`extension/overlay.js`](extension/overlay.js) |
+| HTML Canvas | Client | [`extension/background-core.js`](extension/background-core.js) |
+| Web Speech API | Client | [`extension/panel.js`](extension/panel.js) |
 <!-- whack:end id=tech -->
 
 <!-- whack:start id=tests -->
@@ -261,6 +266,7 @@ Then commit as usual, or run `node tools/whack/cli.mjs commit` to review the sug
 ## Recent changes
 
 **whack** · New features
+- merge pond UI with vision planner, journeys and goal queue (`b565acc`, 2026-12-02)
 - add commit classifier hooks and personalized readme action (`2a560f6`, 2026-12-01)
 
 **polish** · UI/UX improvements
@@ -269,5 +275,5 @@ Then commit as usual, or run `node tools/whack/cli.mjs commit` to review the sug
 **brainwave** · AI/ML implementations
 - clean repo with final extension, backend and brownie toolkit (`be91c39`, 2026-12-01)
 
-*3 of the last 25 commits (12%) follow the convention.*
+*4 of the last 26 commits (15%) follow the convention.*
 <!-- whack:end id=changelog -->
