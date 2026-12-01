@@ -317,6 +317,21 @@ globalThis.KP = globalThis.KP || {};
     const shadow = div("kp-shadow");
     shadow.style.visibility = "hidden";
     const fish = div("kp-fish");
+    fish.setAttribute("role", "button");
+    fish.setAttribute("aria-label", "Continue to the next Blush step");
+    fish.tabIndex = -1;
+
+    fish.addEventListener("click", (event) => {
+      event.stopPropagation();
+      KP.advanceGuide?.();
+    });
+
+    fish.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) KP.advanceGuide?.();
+    });
     const tiltEl = div("kp-tilt");
     const canvas = document.createElement("canvas");
     canvas.className = "kp-canvas";
@@ -792,6 +807,12 @@ globalThis.KP = globalThis.KP || {};
       ui.shadow.style.visibility = "hidden";
     }
 
+    const canContinue = !!pos && (phase === "rest" || phase === "free") && KP.guideActive?.();
+    if (ui.fish.tabIndex !== (canContinue ? 0 : -1)) {
+      ui.fish.tabIndex = canContinue ? 0 : -1;
+      ui.fish.classList.toggle("kp-continue", canContinue);
+    }
+
     // Dashed ring around the target
     if (curRect) {
       const c = center(curRect);
@@ -867,6 +888,8 @@ globalThis.KP = globalThis.KP || {};
     tween = null;
     orbit = null;
 
+    const origin = KP.pond?.origin();
+    if (!pos && origin) pos = clampFish(origin);
     const r = element.getBoundingClientRect();
     const offscreen = r.top < 0 || r.left < 0 || r.bottom > viewH() || r.right > viewW();
     const rm = reduced();
@@ -936,7 +959,8 @@ globalThis.KP = globalThis.KP || {};
       phase = "free";
       showBubble(text, afterTyped);
     } else {
-      if (!pos) pos = { x: viewW() + HW + 10, y: spot.y };
+      const origin = KP.pond?.origin();
+      if (!pos) pos = origin ? clampFish(origin) : { x: viewW() + HW + 10, y: spot.y };
       faceToward(spot.x);
       startTween(now, () => spot, SWIM_MS, true, () => {
         phase = "free";

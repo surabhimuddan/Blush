@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blush options</title>
+  <style>
+    body {
+      max-width: 480px;
+      margin: 36px auto;
+      padding: 0 20px;
+      background: #fff5df;
+      color: #302039;
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+    label, input { display: block; }
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      margin: 6px 0 12px;
+      padding: 8px;
+      font: inherit;
+    }
+    button {
+      margin-right: 6px;
+      padding: 6px 10px;
+      border: 2px solid #382741;
+      background: #fffdf5;
+      box-shadow: 2px 2px #382741;
+      cursor: pointer;
+      font: inherit;
+    }
+  </style>
+  <script src="options.js" defer></script>
+</head>
+<body>
+  <h1>Blush options</h1>
+  <p>Blush sends your question, the site’s hostname, and a short page excerpt when it fits to the demo backend.</p>
+  <form>
+    <label for="demo-token">Demo token</label>
+    <input id="demo-token" type="password" autocomplete="off" spellcheck="false">
+    <button type="submit">Save token</button>
+    <button type="button" id="remove-token">Remove token</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+</body>
+</html>

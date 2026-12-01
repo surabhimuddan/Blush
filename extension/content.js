@@ -164,7 +164,12 @@ globalThis.KP = globalThis.KP || {};
     const s = run.step;
     if (!s) return;
     const r = KP.verify.run(s.check, { startUrl: s.startUrl, reloaded: false, expected: expectedRepo() }, s.checkArgs);
-    if (r.passed) { stepPassed(); return; }
+    if (r.passed) {
+      s.ready = true;
+      clearWatch();
+      KP.overlay.say("Click Blush or press Enter for the next step.");
+      return;
+    }
 
     // An error on the page (e.g. name taken): stay on the same control, explain.
     if (r.detail === "name_taken" && s.errorShown !== r.detail) { s.errorShown = r.detail; KP.overlay.say(NAME_TAKEN_TEXT); }
@@ -213,6 +218,7 @@ globalThis.KP = globalThis.KP || {};
     clearTimeout(celebrateTimer);
     run.awaiting = false;
     run.step = { ...step, el, startUrl: location.href, lastUrl: location.href, errorShown: null, lastRefind: 0 };
+    KP.pond?.noteStep(step.hint);
     KP.overlay.guide(el, step.hint);
     status("guiding", step.stepIndex, step.hint);
     startWatch("step");
@@ -288,6 +294,7 @@ globalThis.KP = globalThis.KP || {};
     send("TASK_COMPLETED", { runId, site, task, goal, goalKey, start, steps });
     status("completed", stepIndex, "");
     run = null; // passive again
+    KP.pond?.finishGuide();
     if (onScreen) celebrateTimer = setTimeout(() => { if (!run) KP.overlay.stop(); }, CELEBRATE_MS);
   }
 
@@ -399,6 +406,46 @@ globalThis.KP = globalThis.KP || {};
     }
     nextStep();
   }
+
+  KP.guideActive = () => !!run;
+
+  KP.advanceGuide = () => {
+    const step = run?.step;
+    if (!step) return false;
+    if (!step.ready) checkStep();
+    if (run?.step !== step) return true;
+    if (step.ready) stepPassed();
+    else onRepeat();
+    return true;
+  };
+
+  KP.repeatGuide = () => {
+    const step = run?.step;
+    if (!step) return false;
+    if (step.ready) KP.overlay.say("Click Blush or press Enter for the next step.");
+    else onRepeat();
+    return true;
+  };
+
+  window.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.key !== "Enter" ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !run?.step) return;
+
+    const focus = event.target;
+    if (focus instanceof Element) {
+      if (focus.isContentEditable || focus.closest(
+        "input, textarea, select, [role=textbox], [role=combobox], #blush-pond-host, #koipilot-host"
+      )) return;
+      if (!run.step.ready && focus.closest(
+        "button, a[href], summary, [role=button], [role=menuitem]"
+      )) return;
+    }
+
+    if (KP.advanceGuide()) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
 
   function onRepeat() {
     if (!run || !run.step) return;
