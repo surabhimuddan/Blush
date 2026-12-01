@@ -20,6 +20,8 @@ function setLatestSpeech(text) {
 }
 
 function stopAudio() {
+  try { globalThis.speechSynthesis?.cancel(); } catch { /* not available */ }
+  listenButton?.classList.remove("speaking");
   if (audioPlayer) {
     audioPlayer.pause();
     audioPlayer.src = "";
@@ -49,12 +51,28 @@ async function playAudio(payload) {
       stopAudio();
       hint.textContent = "Blush couldn't play that audio. The text is still available.";
     };
+    audioPlayer.onplay = () => listenButton?.classList.add("speaking");
     await audioPlayer.play();
-    hint.textContent = "Playing Blush's voice…";
+    hint.textContent = latestSpeech || "Playing Blush's voice…";
   } catch {
     stopAudio();
     hint.textContent = "Blush couldn't play that audio. The text is still available.";
   }
+}
+
+// Chrome's built-in voice: used when ElevenLabs is unavailable, so Listen always works.
+function speakWithBrowser(text, note) {
+  const synth = globalThis.speechSynthesis;
+  if (!synth || !text) { hint.textContent = "This browser can't speak. The text is still available."; return; }
+  synth.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voices = synth.getVoices();
+  utterance.voice = voices.find((v) => /en[-_](IN|GB|US)/i.test(v.lang) && /female|zira|samantha|google/i.test(v.name)) || voices.find((v) => /^en/i.test(v.lang)) || null;
+  utterance.rate = 1;
+  utterance.onstart = () => listenButton?.classList.add("speaking");
+  utterance.onend = utterance.onerror = () => listenButton?.classList.remove("speaking");
+  synth.speak(utterance);
+  hint.textContent = note ? `${text}\n\n(${note})` : text;
 }
 
 // Counts status messages so a failed action never hides the real error text.
@@ -77,6 +95,7 @@ const RUNNING = new Set(["starting", "planning", "guiding", "waiting_for_user", 
 // Buttons follow the run state, so Start works again after a run ends or fails.
 function syncButtons(status) {
   const running = RUNNING.has(status);
+  document.body.classList.toggle("running", running);
   const failed = status === "error";
   startButton.disabled = running;
   repeatButton.disabled = !(running || failed);
@@ -108,6 +127,13 @@ function showUpdate(message) {
     }
     if (type === "PANEL_STATE" && typeof payload.status === "string") {
       syncButtons(payload.status);
+    }
+    if (type === "PANEL_STATE") {
+      renderJourney(payload.journey);
+      renderPlan(payload.plan, payload.planIndex, payload.status);
+      renderQueue(payload.queue, payload.status);
+      const vision = document.querySelector("#vision");
+      if (vision && typeof payload.vision === "boolean") vision.checked = payload.vision;
     }
     if (Number.isInteger(payload.planningCalls) && payload.planningCalls >= 0) {
       planningCalls.value = String(payload.planningCalls);
@@ -173,6 +199,126 @@ async function askQuestion() {
   }
 }
 
+// ---------- speech to text: speak the goal ----------
+const micButton = document.querySelector("#mic");
+const Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+let recognizer = null;
+
+function stopListening() {
+  if (recognizer) { try { recognizer.stop(); } catch { /* already stopped */ } }
+}
+
+function startListening() {
+  if (!Recognition) { hint.textContent = "Speech input isn't available in this browser. Type your goal instead."; return; }
+  if (recognizer) { stopListening(); return; } // second press stops
+  stopAudio(); // don't listen to Blush's own voice
+  recognizer = new Recognition();
+  recognizer.lang = navigator.language || "en-IN";
+  recognizer.interimResults = true;
+  recognizer.maxAlternatives = 1;
+  let finalText = "";
+  micButton.classList.add("listening");
+  hint.textContent = "Listening… say what you want to do.";
+  recognizer.onresult = (event) => {
+    let interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const piece = event.results[i][0].transcript;
+      if (event.results[i].isFinal) finalText += piece; else interim += piece;
+    }
+    goalInput.value = (finalText + interim).trim();
+  };
+  recognizer.onerror = (event) => {
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      hint.textContent = "Allow the microphone once in the tab that just opened, then press 🎤 again.";
+      void runtime.sendMessage({ type: "PANEL_MIC_SETUP", payload: {} });
+    } else if (event.error === "no-speech") {
+      hint.textContent = "I didn't hear anything. Press 🎤 and try again.";
+    } else {
+      hint.textContent = `Speech input stopped (${event.error}). You can type instead.`;
+    }
+  };
+  recognizer.onend = () => {
+    micButton.classList.remove("listening");
+    recognizer = null;
+    const goal = finalText.trim();
+    if (goal) {
+      goalInput.value = goal;
+      hint.textContent = `Heard: “${goal}”. Starting…`;
+      if (!startButton.disabled) form.requestSubmit(startButton); // speaking a goal starts it
+    }
+  };
+  try { recognizer.start(); } catch { micButton.classList.remove("listening"); recognizer = null; }
+}
+
+micButton?.addEventListener("click", startListening);
+
+// The plan: the whole route Blush expects, ticked off as each step is verified.
+function renderQueue(q, status) {
+  const card = document.querySelector("#queue-card");
+  const list = document.querySelector("#queue-steps");
+  if (!card || !list) return;
+  if (!q || !Array.isArray(q.goals) || q.goals.length < 2) { card.hidden = true; return; }
+  card.hidden = false;
+  list.replaceChildren(...q.goals.map((text, i) => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    if (i < q.index || (i === q.index && status === "completed")) li.className = "done";
+    else if (i === q.index) li.className = "now";
+    return li;
+  }));
+}
+
+function renderPlan(plan, index, status) {
+  const card = document.querySelector("#plan-card");
+  const list = document.querySelector("#plan-steps");
+  if (!card || !list) return;
+  if (!Array.isArray(plan) || !plan.length) { card.hidden = true; return; }
+  card.hidden = false;
+  const finished = status === "completed";
+  list.replaceChildren(...plan.map((text, i) => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    if (finished || i < index) li.className = "done";
+    else if (i === index) li.className = "now";
+    return li;
+  }));
+}
+
+document.querySelector("#vision")?.addEventListener("change", (event) => {
+  void runtime.sendMessage({ type: "PANEL_SET_VISION", payload: { enabled: event.target.checked } });
+});
+
+// The journey: one goal followed across tabs and websites.
+const journeyCard = document.querySelector("#journey-card");
+const journeySummary = document.querySelector("#journey-summary");
+const journeySteps = document.querySelector("#journey-steps");
+
+function renderJourney(j) {
+  if (!journeyCard) return;
+  if (!j || !j.goal) { journeyCard.hidden = true; const r = document.querySelector("#resume"); if (r) r.hidden = true; return; }
+  journeyCard.hidden = false;
+  if (j.status === "active") stopButton.disabled = false; // a paused journey can still be stopped
+  const resume = document.querySelector("#resume");
+  if (resume) resume.hidden = !(j.status === "active" && j.offer);
+  const state = j.status === "completed" ? "Completed" : j.status === "stopped" ? "Stopped" : "In progress";
+  const where = j.sites.length > 1 ? ` across ${j.sites.length} sites` : j.sites[0] ? ` on ${j.sites[0]}` : "";
+  journeySummary.textContent = `${state}: “${j.goal}”${where}${j.status === "active" && j.current ? `, now on ${j.current}` : ""}.`;
+  journeySteps.replaceChildren(...j.steps.map((s) => {
+    const li = document.createElement("li");
+    li.textContent = `${s.label}${s.final ? " ✓" : ""} `;
+    const site = document.createElement("span");
+    site.className = "site";
+    site.textContent = s.site;
+    li.append(site);
+    return li;
+  }));
+  if (j.status === "active" && !j.steps.length) {
+    const li = document.createElement("li");
+    li.textContent = "Switch tabs or websites any time. Blush keeps the task.";
+    journeySteps.append(li);
+  }
+}
+
 // Demo token: saved per browser profile, so every new device or Google account pastes it once.
 const tokenInput = document.querySelector("#token");
 const tokenStatus = document.querySelector("#token-status");
@@ -231,25 +377,40 @@ if (runtime?.id) {
     void send("PANEL_GET_STATE");
   });
 
+  document.querySelector("#resume")?.addEventListener("click", () => {
+    void send("PANEL_RESUME");
+  });
+
   repeatButton.addEventListener("click", () => {
     void send("PANEL_REPEAT");
   });
 
   listenButton.addEventListener("click", async () => {
     if (!latestSpeech || listenButton.disabled) return;
+    if (listenButton.classList.contains("speaking")) { stopAudio(); return; } // second click stops
     listenButton.disabled = true;
     hint.textContent = "Preparing Blush's voice…";
-    const ok = await send("PANEL_PLAY_AUDIO", { hint: latestSpeech });
-    if (!ok) hint.textContent = "Voice isn't available right now. The text is still available.";
-    listenButton.disabled = !latestSpeech;
+    let reply = null;
+    try { reply = await runtime.sendMessage({ type: "PANEL_PLAY_AUDIO", payload: { hint: latestSpeech, windowId: panelWindowId } }); } catch { reply = null; }
+    listenButton.disabled = false;
+    if (reply?.ok && typeof reply.audioBase64 === "string") {
+      await playAudio(reply);
+    } else if (reply?.skipped === "muted") {
+      hint.textContent = "Voice is muted.";
+    } else {
+      // ElevenLabs failed (limit, key, network): the browser voice reads it instead.
+      speakWithBrowser(latestSpeech, `ElevenLabs unavailable: ${reply?.reason || "no reply"}. Using the browser voice.`);
+    }
   });
 
   stopButton.addEventListener("click", async () => {
-    if (await send("PANEL_STOP")) {
-      startButton.disabled = false;
-      repeatButton.disabled = true;
-      stopButton.disabled = true;
-    }
+    stopAudio(); // voice stops immediately, even before the extension answers
+    stopButton.disabled = true;
+    const ok = await send("PANEL_STOP");
+    startButton.disabled = false;
+    repeatButton.disabled = true;
+    if (!ok) stopButton.disabled = false;
+    void send("PANEL_GET_STATE");
   });
 } else {
   hint.textContent = "Layout preview. Open KoiPilot from the Chrome extension to start.";

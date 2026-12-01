@@ -28,4 +28,4 @@ chrome.action.onClicked.addListener(async (tab) => {
   } finally {
     opening.delete(tabId);
   }
-});
+});

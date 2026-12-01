@@ -13,7 +13,10 @@
 
     <form id="goal-form">
       <label for="goal">What do you want to do?</label>
-      <input id="goal" name="goal" placeholder="Find the return policy" required>
+      <div class="goal-row">
+        <input id="goal" name="goal" placeholder="One goal, or several: open settings, then open notifications" required>
+        <button id="mic" type="button" title="Speak your goal" aria-label="Speak your goal">🎤</button>
+      </div>
       <button id="start" type="submit" disabled>Start</button>
       <button id="ask" type="button" disabled>Ask</button>
     </form>
@@ -21,9 +24,28 @@
     <section aria-labelledby="guidance-title">
       <h2 id="guidance-title">Blush’s guidance</h2>
       <p id="hint" role="status">Waiting to start.</p>
-      <button id="repeat" type="button" disabled>Repeat hint</button>
-      <button id="listen" type="button" disabled>Listen to latest message</button>
-      <button id="stop" type="button" disabled>Stop</button>
+      <button id="resume" type="button" hidden>Continue my task on this tab</button>
+      <div class="controls">
+        <button id="repeat" type="button" disabled title="Show the current step again"><span aria-hidden="true">↻</span> Repeat</button>
+        <button id="listen" type="button" disabled title="Read the latest hint aloud"><span aria-hidden="true">🔊</span> Listen</button>
+        <button id="stop" type="button" disabled title="Stop guiding and stop any voice"><span aria-hidden="true">■</span> Stop</button>
+      </div>
+    </section>
+
+    <section id="queue-card" aria-labelledby="queue-title" hidden>
+      <h2 id="queue-title">Your goals</h2>
+      <ol id="queue-steps"></ol>
+    </section>
+
+    <section id="plan-card" aria-labelledby="plan-title" hidden>
+      <h2 id="plan-title">Blush’s plan</h2>
+      <ol id="plan-steps"></ol>
+    </section>
+
+    <section id="journey-card" aria-labelledby="journey-title" hidden>
+      <h2 id="journey-title">Your journey</h2>
+      <p id="journey-summary"></p>
+      <ol id="journey-steps"></ol>
     </section>
 
     <details id="settings">
@@ -32,6 +54,7 @@
       <input id="token" type="password" autocomplete="off" placeholder="Paste the team's demo token">
       <button id="save-token" type="button">Save token on this device</button>
       <p id="token-status" role="status"></p>
+      <label class="check"><input id="vision" type="checkbox" checked> Let Blush see the screen (typed fields are hidden in the screenshot)</label>
     </details>
 
     <p>Planning calls: <output id="planning-calls">0</output></p>

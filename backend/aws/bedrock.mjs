@@ -39,8 +39,11 @@ export function modelConfigured() {
 }
 
 // One model call. json: true asks for a JSON object. Returns { text, stopReason }.
-export async function askModel({ system, user, json = false }) {
-  const model = process.env.AI_MODEL_ID;
+// The vision model reads the marked screenshot; the text model is the fallback.
+export const VISION_MODEL = () => process.env.VISION_MODEL_ID || "meta-llama/llama-4-scout-17b-16e-instruct";
+
+export async function askModel({ system, user, json = false, image = null, model: modelOverride = null }) {
+  const model = modelOverride || process.env.AI_MODEL_ID;
   if (!model) throw createError("AI_MODEL_ID is not set", 503);
   const key = await apiKey();
 
@@ -60,7 +63,7 @@ export async function askModel({ system, user, json = false }) {
         temperature: 0,
         messages: [
           { role: "system", content: system },
-          { role: "user", content: user },
+          { role: "user", content: image ? [{ type: "text", text: user }, { type: "image_url", image_url: { url: image } }] : user },
         ],
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),

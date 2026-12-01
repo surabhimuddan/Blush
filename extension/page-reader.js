@@ -293,14 +293,46 @@ globalThis.KP = globalThis.KP || {};
           nearbyHeading: headingOf(el, headingCache),
           context: contextOf(el),
           href: hrefOf(el),
-          hint: hintOf(el)
+          hint: hintOf(el),
+          rect: viewportRect(el)
         });
         map.set(id, el);
       } catch (e) {
         if (DEBUG) console.warn("KoiPilot reader: skipped a control", e);
       }
     }
-    return { state: state(), controls, map };
+    return { state: state(), controls, map, page: pageInfo() };
+  }
+
+  // ---- What the page looks like right now (for the planner and the screenshot) ----
+
+  // Position on screen in CSS pixels, only for controls the user can see without scrolling.
+  function viewportRect(el) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) return null;
+    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  }
+
+  function visibleText(el, max) {
+    return isVisible(el) ? clean(textOf(el), max) : "";
+  }
+
+  function pageInfo() {
+    const headings = [...document.querySelectorAll("h1, h2, h3")].map((h) => visibleText(h, 60)).filter(Boolean).slice(0, 6);
+    const dialogEl = [...document.querySelectorAll("dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true], [role=menu]")].find((d) => isVisible(d));
+    const dialog = dialogEl ? clean(dialogEl.getAttribute("aria-label") || (dialogEl.querySelector("h1,h2,h3") && textOf(dialogEl.querySelector("h1,h2,h3"))) || dialogEl.getAttribute("role") || "dialog", 60) : "";
+    // Typed values must never appear in a screenshot: these boxes are painted over before sending.
+    const sensitive = [...document.querySelectorAll("input, textarea, select, [contenteditable=true]")]
+      .filter((f) => !(f.tagName === "INPUT" && /^(submit|button|checkbox|radio|hidden|image|reset)$/i.test(f.type)))
+      .map(viewportRect).filter(Boolean).slice(0, 60);
+    return {
+      title: clean(document.title, 80),
+      path: clean(location.pathname, 120),
+      headings,
+      dialog,
+      viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1 },
+      sensitive,
+    };
   }
 
   // ---- Start state (contract §3.1) ----

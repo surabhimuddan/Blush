@@ -23,7 +23,8 @@ export async function reserveProviderCall(provider, configuredLimit) {
   try {
     await client.send(new UpdateCommand({
       TableName: TABLE,
-      Key: { PK: "BUDGET#" + provider, SK: "CALLS" },
+      // One budget per day (UTC): the limit protects credits without locking the demo forever.
+      Key: { PK: "BUDGET#" + provider + "#" + new Date().toISOString().slice(0, 10), SK: "CALLS" },
       UpdateExpression: "ADD attempts :one",
       ConditionExpression: "attribute_not_exists(attempts) OR attempts < :limit",
       ExpressionAttributeValues: { ":one": 1, ":limit": limit },

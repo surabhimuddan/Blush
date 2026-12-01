@@ -109,7 +109,7 @@
   form.hidden = true;
   const input = make("input", form);
   input.type = "text";
-  input.maxLength = 200;
+  input.maxLength = 600;
   input.placeholder = "What do you want to do?";
   input.setAttribute("aria-label", "What should Blush guide you to?");
   const submit = make("button", form, "", "Guide me");

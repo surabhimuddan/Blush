@@ -169,4 +169,4 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   requests.get(tabId)?.controller.abort();
   void chrome.storage.session.remove(historyKey(tabId)).catch(() => {});
-});
+});

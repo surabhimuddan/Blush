@@ -358,4 +358,4 @@ for (const [name, source] of Object.entries(files)) {
   fs.writeFileSync(path.join(dir, name), source);
 }
 
-console.log("Updated complete files:", Object.keys(files).join(", "));
+console.log("Updated complete files:", Object.keys(files).join(", "));

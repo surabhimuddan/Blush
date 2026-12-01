@@ -68,7 +68,7 @@ globalThis.KP = globalThis.KP || {};
     if (!run) return;
     const sc = scanForPlan();
     run.awaiting = true;
-    send(type, { ...(extra || {}), state: sc.state, controls: sc.controls });
+    send(type, { ...(extra || {}), state: sc.state, controls: sc.controls, page: sc.page });
   }
 
   // Blush speaks: in her bubble if she's on screen, otherwise a short visit.
@@ -282,7 +282,7 @@ globalThis.KP = globalThis.KP || {};
       return;
     }
     run.awaiting = true;
-    send("STEP_NOT_FOUND", { stepIndex: run.stepIndex, semanticTarget: saved.target, state: sc.state, controls: sc.controls });
+    send("STEP_NOT_FOUND", { stepIndex: run.stepIndex, semanticTarget: saved.target, state: sc.state, controls: sc.controls, page: sc.page });
   }
 
   function finish() {
@@ -316,7 +316,7 @@ globalThis.KP = globalThis.KP || {};
       start: startInfo(), route: null, stepIndex: 0, completed: [], step: null, awaiting: true, repo: null
     };
     const sc = scanForPlan();
-    return { ok: true, url: location.href, start: run.start, state: sc.state, controls: sc.controls };
+    return { ok: true, url: location.href, start: run.start, state: sc.state, controls: sc.controls, page: sc.page };
   }
 
   function onStepResult(p) {
@@ -401,7 +401,7 @@ globalThis.KP = globalThis.KP || {};
       if (typeof m === "string") { guide(step, sc.map.get(m)); return; } // same page again (e.g. refresh)
       blushSay(OFF_ROUTE_TEXT);
       run.awaiting = true;
-      send("STEP_OFF_ROUTE", { stepIndex: step.stepIndex, state: sc.state, controls: sc.controls });
+      send("STEP_OFF_ROUTE", { stepIndex: step.stepIndex, state: sc.state, controls: sc.controls, page: sc.page });
       return;
     }
     nextStep();

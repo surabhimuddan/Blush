@@ -22,7 +22,7 @@ const IMAGE_DATA_URL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
 const CONTENT_TYPES = new Set(["BLUSH_GUIDE_START", "BLUSH_GUIDE_STOP", "CONTENT_READY", "PAGE_SCAN", "STEP_COMPLETED", "STEP_NOT_FOUND", "STEP_OFF_ROUTE", "TASK_COMPLETED", "TASK_STATUS", "TASK_ERROR"]);
-const PANEL_TYPES = new Set(["PANEL_START", "PANEL_STOP", "PANEL_REPEAT", "PANEL_SET_MUTE", "PANEL_GET_STATE", "PANEL_MIC_SETUP", "PANEL_PLAY_AUDIO", "PANEL_ASK", "PANEL_TUTORIAL", "PANEL_OPENED"]);
+const PANEL_TYPES = new Set(["PANEL_SET_VISION", "PANEL_RESUME", "PANEL_START", "PANEL_STOP", "PANEL_REPEAT", "PANEL_SET_MUTE", "PANEL_GET_STATE", "PANEL_MIC_SETUP", "PANEL_PLAY_AUDIO", "PANEL_ASK", "PANEL_TUTORIAL", "PANEL_OPENED"]);
 
 const log = (...a) => { if (DEBUG) console.log("KoiPilot bg:", ...a); };
 
@@ -51,13 +51,86 @@ function cleanTarget(t) {
   return { role, label, nearbyHeading: str(t.nearbyHeading, 60), context: str(t.context, 60) };
 }
 
+function cleanRect(r) {
+  if (!isObj(r)) return null;
+  const n = (v) => (Number.isFinite(v) ? Math.round(v) : NaN);
+  const rect = { x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h) };
+  return Object.values(rect).every((v) => Number.isFinite(v) && Math.abs(v) < 20000) && rect.w > 0 && rect.h > 0 ? rect : null;
+}
+
+function cleanPage(p) {
+  if (!isObj(p)) return null;
+  return {
+    title: str(p.title, 80), path: str(p.path, 120), dialog: str(p.dialog, 60),
+    headings: Array.isArray(p.headings) ? p.headings.slice(0, 6).map((h) => str(h, 60)).filter(Boolean) : [],
+    viewport: isObj(p.viewport) ? { w: Number(p.viewport.w) || 0, h: Number(p.viewport.h) || 0 } : null,
+    sensitive: Array.isArray(p.sensitive) ? p.sensitive.slice(0, 60).map(cleanRect).filter(Boolean) : [],
+  };
+}
+
+// ---------- the screenshot: Blush sees the page like the user does ----------
+// The visible tab is captured, typed fields are painted over, and every clickable control gets
+// its number (c12 → 12) so the planner can point at exactly what it sees.
+async function markedScreenshot(tabId, controls, page) {
+  try {
+    const ready = (await readMeta()).ready[tabId];
+    const windowId = ready ? ready.windowId : undefined;
+    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 70 });
+    const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
+    const cssW = page && page.viewport && page.viewport.w ? page.viewport.w : bitmap.width;
+    const width = Math.min(1100, bitmap.width);
+    const scale = width / bitmap.width;
+    const toCanvas = (bitmap.width / cssW) * scale; // CSS px → canvas px
+    const canvas = new OffscreenCanvas(width, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#9aa0a6";
+    for (const r of (page && page.sensitive) || []) ctx.fillRect(r.x * toCanvas, r.y * toCanvas, r.w * toCanvas, r.h * toCanvas);
+    ctx.lineWidth = 2;
+    ctx.font = "bold 13px sans-serif";
+    for (const c of controls) {
+      if (!c.rect) continue;
+      const x = c.rect.x * toCanvas, y = c.rect.y * toCanvas, w = c.rect.w * toCanvas, h = c.rect.h * toCanvas;
+      const label = c.id.slice(1);
+      ctx.strokeStyle = "#e0007a";
+      ctx.strokeRect(x, y, w, h);
+      const tw = ctx.measureText(label).width + 6;
+      ctx.fillStyle = "#e0007a";
+      ctx.fillRect(x, Math.max(0, y - 15), tw, 15);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, x + 3, Math.max(11, y - 3));
+    }
+    const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.7 });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return `data:image/jpeg;base64,${btoa(binary)}`;
+  } catch (e) {
+    log("screenshot skipped", e);
+    return null; // no screenshot: the planner still has the control list
+  }
+}
+
+// What changed since the last step, in words the planner can use.
+function pageChange(before, after, beforeControls, afterControls) {
+  if (!after) return null;
+  if (!before) return { first: true };
+  const old = new Set((beforeControls || []).map((c) => c.label));
+  return {
+    newPage: before.path !== after.path || before.title !== after.title,
+    dialogOpened: !before.dialog && after.dialog ? after.dialog : "",
+    dialogClosed: before.dialog && !after.dialog ? before.dialog : "",
+    newControls: (afterControls || []).map((c) => c.label).filter((l) => !old.has(l)).slice(0, 12),
+  };
+}
+
 function cleanControls(list, goal = "") {
   if (!Array.isArray(list)) return [];
   const out = [];
   for (const c of list.slice(0, 300)) {
     const t = cleanTarget(c);
     const id = str(c && c.id, 10);
-    if (t && /^c\d+$/.test(id)) out.push({ id, ...t, href: str(c.href, 80), hint: str(c.hint, 60) });
+    if (t && /^c\d+$/.test(id)) out.push({ id, ...t, href: str(c.href, 80), hint: str(c.hint, 60), rect: cleanRect(c.rect) });
   }
   // goal === null: keep everything for now; planStep picks per goal before calling the backend.
   return goal !== null && out.length > MAX_CONTROLS ? pickForGoal(out, goal) : out;
@@ -142,7 +215,7 @@ async function readTab(tabId) {
   return (await S.get(tabKey(tabId)))[tabKey(tabId)] || null;
 }
 
-const META_DEFAULT = { ready: {}, activeTabId: null, greeted: false, muted: false };
+const META_DEFAULT = { ready: {}, activeTabId: null, greeted: false, muted: false, journey: null, vision: true, queue: null };
 
 function withMeta(fn) {
   return locked("meta", async () => {
@@ -178,13 +251,19 @@ function panelPayload(st, muted) {
     verifiedRuns: st ? st.verifiedRuns : 0,
     planningCalls: st ? st.planningCalls : 0,
     currentHint: st ? st.currentHint : "",
-    tutorialSteps: st && st.tutorial ? st.tutorial.steps : null
+    tutorialSteps: st && st.tutorial ? st.tutorial.steps : null,
+    plan: st && Array.isArray(st.plan) ? st.plan : null,
+    planIndex: st ? st.completedSteps.filter(Boolean).length : 0,
+    journey: null
   };
 }
 
 async function pushState(tabId) {
   const [st, meta] = await Promise.all([tabId == null ? null : readTab(tabId), readMeta()]);
   const payload = panelPayload(st, meta.muted);
+  payload.journey = journeyView(meta.journey);
+  payload.vision = meta.vision !== false;
+  payload.queue = queueView(meta.queue);
   toPanel("PANEL_STATE", payload);
   toPanel("PANEL_COUNTERS", { verifiedRuns: payload.verifiedRuns, planningCalls: payload.planningCalls });
   return payload;
@@ -277,26 +356,156 @@ async function forgetReady(tabId) {
   await withMeta((m) => { delete m.ready[tabId]; });
 }
 
+// ---------- the journey: one goal across many tabs and sites ----------
+// A tab is temporary; the user's goal is not. The journey keeps the goal, every site visited and
+// every verified step, and moves with the user when they switch tabs or the page moves to another site.
+
+function journeyView(j) {
+  if (!j) return null;
+  return {
+    goal: j.goal, status: j.status, steps: j.steps.slice(-20),
+    sites: j.sites, current: j.currentSite || "", handoffs: j.handoffs || 0,
+    offer: j.offerTabId != null
+  };
+}
+
+function journeyContext(j) {
+  if (!j) return null;
+  return {
+    sitesVisited: j.sites.slice(-8),
+    stepsDone: j.steps.slice(-12).map((s) => ({ site: s.site, clicked: s.label }))
+  };
+}
+
+async function beginJourney(goal, tabId, site) {
+  await withMeta((m) => {
+    m.journey = { id: crypto.randomUUID(), goal, status: "active", sites: [site], steps: [], tabId, currentSite: site, handoffs: 0, pendingTabId: null, childTabs: [], offerTabId: null };
+  });
+}
+
+async function recordJourneyStep(site, step) {
+  await withMeta((m) => {
+    const j = m.journey;
+    if (!j || j.status !== "active") return;
+    j.steps.push({ site, label: str(step.target && step.target.label, 80), check: step.check, final: !!step.isFinal });
+    if (!j.sites.includes(site)) j.sites.push(site);
+  });
+}
+
+let handoffBusy = false;
+// Continue the active journey in another tab (or the same tab on a new site).
+async function handoff(tabId, reason) {
+  const meta = await readMeta();
+  const j = meta.journey;
+  if (!j || j.status !== "active" || handoffBusy) return { ok: false };
+  const current = tabId === j.tabId ? await readTab(tabId) : null;
+  handoffBusy = true;
+  try {
+    const ping = await pingTab(tabId);
+    if (!ping) {
+      // A chrome:// page or a tab still loading: wait for it to report CONTENT_READY.
+      await withMeta((m) => { if (m.journey) m.journey.pendingTabId = tabId; });
+      panelStatus("journey_wait", `Your task “${j.goal}” is paused. Open a normal web page to continue.`);
+      await pushState(null);
+      return { ok: false, error: "unsupported_page" };
+    }
+    const site = hostOf(ping.url);
+    if (current && current.active && current.site === site) return { ok: true }; // nothing changed
+    if (j.tabId != null && j.tabId !== tabId) await stopTab(j.tabId, false, true);
+    await withMeta((m) => {
+      if (!m.journey) return;
+      m.journey.tabId = tabId;
+      m.journey.currentSite = site;
+      m.journey.pendingTabId = null;
+      m.journey.offerTabId = null;
+      m.journey.handoffs = (m.journey.handoffs || 0) + 1;
+      if (!m.journey.sites.includes(site)) m.journey.sites.push(site);
+    });
+    panelStatus("journey", `Continuing “${j.goal}” on ${site}${j.steps.length ? ` after ${j.steps.length} verified step${j.steps.length === 1 ? "" : "s"}` : ""}.`);
+    await toTab(tabId, "BLUSH_SAY", { text: `Picking up “${j.goal}” here.`, mode: "info" });
+    log("journey handoff", reason, site);
+    return startRun(tabId, { task: "custom", goal: j.goal, goalKey: goalKeyOf(j.goal), site }, crypto.randomUUID(), true);
+  } finally {
+    handoffBusy = false;
+  }
+}
+
 // ---------- starting a run ----------
 
 function mapGoal(goal, host) {
   if (host === DEMO_SHOP && /return|refund/i.test(goal)) return { task: "find_returns" };
-  if (host === "github.com" && /\brepo(sitory)?\b|repositories/i.test(goal)) return { task: "github_create_repo" };
+  if (host === "github.com" && /\b(create|new|make|start)\b/i.test(goal) && /\brepo(sitory)?\b/i.test(goal) && !/\b(issue|branch|file|key|token|team|project|org)\b/i.test(goal)) return { task: "github_create_repo" };
   return { task: "custom", goal, goalKey: goalKeyOf(goal) };
 }
 
-async function stopTab(tabId, notify = true) {
+// Several goals typed at once ("open settings, then open notifications")
+// run one after another, each starting where the last one finished.
+const MAX_GOALS = 8;
+function splitGoals(text) {
+  const parts = String(text || "")
+    .replace(/\r/g, "")
+    .split(/\n+|;|\.\s+(?=[A-Za-z])|,?\s*\b(?:and then|then|after that|afterwards|finally)\b\s*,?|,\s*(?:and\s+)?|\s+\d+[.)]\s+|^\s*\d+[.)]\s+/i)
+    .map((g) => (g || "").replace(/^\s*(?:\d+[.)]|[-*•])\s*/, "").replace(/^(?:and|also|please)\s+/i, "").trim())
+    .filter((g) => g.length >= 3);
+  // "create a repo, make it private" is one goal: a part that points back
+  // at the previous one ("it", "that") stays joined to it.
+  const merged = [];
+  for (const g of parts) {
+    if (merged.length && /^(?:make|set|name|call|give|turn|change|rename|add|save)?\s*\b(?:it|its|that|this|them|there)\b/i.test(g)) merged[merged.length - 1] += " and " + g;
+    else merged.push(g);
+  }
+  return merged.slice(0, MAX_GOALS).map((g) => g.slice(0, 200));
+}
+
+function queueView(q) {
+  if (!q || !Array.isArray(q.goals) || q.goals.length < 2) return null;
+  return { goals: q.goals, index: q.index };
+}
+
+async function startNextGoal(tabId) {
+  const next = await withMeta((m) => {
+    const q = m.queue;
+    if (!q || q.index + 1 >= q.goals.length) { m.queue = null; return null; }
+    q.index += 1;
+    return { goal: q.goals[q.index], n: q.index + 1, total: q.goals.length, qid: q.id };
+  });
+  if (!next) return false;
+  panelStatus("starting", `Goal ${next.n - 1} of ${next.total} done. Next: ${next.goal}`);
+  // Give the page a moment to finish loading after the last click.
+  let ping = null;
+  for (let i = 0; i < 12 && !ping; i++) {
+    await new Promise((r) => setTimeout(r, i === 0 ? 1500 : 700));
+    const live = await readMeta();
+    if (!live.queue || live.queue.id !== next.qid) return false; // stopped meanwhile
+    ping = await pingTab(tabId);
+  }
+  if (!ping) {
+    await withMeta((m) => { m.queue = null; });
+    panelStatus("unsupported_page", `Couldn't continue with "${next.goal}" on this page.`);
+    return false;
+  }
+  const site = hostOf(ping.url);
+  await beginJourney(next.goal, tabId, site);
+  await startRun(tabId, { ...mapGoal(next.goal, site), goal: next.goal, site });
+  return true;
+}
+
+async function stopTab(tabId, notify = true, keepJourney = false) {
   await toTab(tabId, "TASK_STOP");
   await withTab(tabId, (box) => { box.st = null; }); // drops every late response for this run
-  await withMeta((m) => { if (m.activeTabId === tabId) m.activeTabId = null; });
-  if (notify) { panelStatus("stopped", ""); await pushState(null); }
+  await withMeta((m) => {
+    if (m.activeTabId === tabId) m.activeTabId = null;
+    if (!keepJourney && m.journey && m.journey.status === "active") m.journey.status = "stopped";
+    if (!keepJourney) m.queue = null;
+  });
+  if (notify) { panelStatus("stopped", "Stopped. Blush is resting. Type a goal and press Start to begin again."); await pushState(null); }
 }
 
 const launches = new Map();
 
-async function startRun(tabId, info, runId = crypto.randomUUID(), cancelled = () => false) {
+async function startRun(tabId, info, runId = crypto.randomUUID(), fromJourney = false, cancelled = () => false) {
   const meta = await readMeta();
-  if (meta.activeTabId != null && meta.activeTabId !== tabId) await stopTab(meta.activeTabId, false);
+  if (meta.activeTabId != null && meta.activeTabId !== tabId) await stopTab(meta.activeTabId, false, fromJourney);
 
   const st = {
     active: true, runId, tabId,
@@ -338,7 +547,7 @@ async function startRun(tabId, info, runId = crypto.randomUUID(), cancelled = ()
     await pushState(tabId);
     return { ok: true, complete: true };
   }
-  return lookUpRoute(tabId, ids, controls, reply.url);
+  return lookUpRoute(tabId, ids, controls, reply.url, reply.page);
 }
 
 function pathBody(st) {
@@ -349,7 +558,7 @@ function pathBody(st) {
 }
 
 // POST /path: a saved route → replay with no planning; none → plan the first step.
-async function lookUpRoute(tabId, ids, controls, url) {
+async function lookUpRoute(tabId, ids, controls, url, page = null) {
   const st0 = await readTab(tabId);
   if (!st0 || st0.runId !== ids.runId) return { ok: false, error: "stale" };
   let res;
@@ -357,7 +566,7 @@ async function lookUpRoute(tabId, ids, controls, url) {
     res = await api("/path", pathBody(st0));
   } catch (e) {
     await withTab(tabId, (box) => {
-      if (box.st && box.st.runId === ids.runId) { box.st.status = "error"; box.st.retry = { kind: "path", controls, url }; }
+      if (box.st && box.st.runId === ids.runId) { box.st.status = "error"; box.st.retry = { kind: "path", controls, url, page }; }
     });
     panelStatus("error", errorText(e));
     await pushState(tabId);
@@ -384,7 +593,7 @@ async function lookUpRoute(tabId, ids, controls, url) {
     await toTab(tabId, "ROUTE_REPLAY", { route: go.route });
     return { ok: true, route: true };
   }
-  return planStep(tabId, { controls, state: (await readTab(tabId)).start.state, url, reason: "new_route" });
+  return planStep(tabId, { controls, state: (await readTab(tabId)).start.state, url, page, reason: "new_route" });
 }
 
 // ---------- planning ----------
@@ -403,6 +612,7 @@ function nextGuidable(tutorial, from) {
 // POST /next with the page's controls → STEP_RESULT to the tab.
 async function planStep(tabId, req) {
   const goalNow = await readTab(tabId).then((s) => (s ? s.goal || currentInstruction(s) || "" : ""));
+  const journeyCtx = journeyContext((await readMeta()).journey);
   const controls = cleanControls(req.controls, goalNow);
   const prep = await withTab(tabId, (box) => {
     const st = box.st;
@@ -410,18 +620,31 @@ async function planStep(tabId, req) {
     if (st.stepIndex >= MAX_STEPS) return { tooMany: true };
     st.requestId++;
     st.status = "planning";
-    st.retry = { kind: "next", controls, state: req.state, url: req.url, reason: req.reason || null };
+    st.retry = { kind: "next", controls, state: req.state, url: req.url, reason: req.reason || null, page: req.page || null };
+    const page = cleanPage(req.page);
+    const change = pageChange(st.lastPage, page, st.lastControls, controls);
+    st.lastPage = page;
+    st.lastControls = controls.slice(0, 150).map((c) => ({ label: c.label }));
     const body = {
       runId: st.runId, site: st.site, task: st.task, start: st.start, state: str(req.state, 200), controls,
       pagePath: (() => { try { return str(new URL(req.url).pathname, 200); } catch { return ""; } })(),
-      allowedChecks: ALLOWED_CHECKS[st.task] || [], previousSteps: st.completedSteps.filter(Boolean)
+      journey: journeyCtx,
+      allowedChecks: ALLOWED_CHECKS[st.task] || [], previousSteps: st.completedSteps.filter(Boolean),
+      page: page ? { title: page.title, path: page.path, headings: page.headings, dialog: page.dialog } : undefined,
+      change: change || undefined,
+      plan: Array.isArray(st.plan) ? st.plan : undefined,
+      planIndex: st.completedSteps.filter(Boolean).length
     };
+    body.controls = controls.map(({ rect, ...c }) => c);
     if (req.reason) body.reason = req.reason;
     if (st.task === "custom") { body.goal = st.goal; body.goalKey = st.goalKey; }
     if (st.task === "tutorial") body.instruction = str(currentInstruction(st), 300);
     return { body, runId: st.runId, requestId: st.requestId };
   });
   if (!prep) return { ok: false, error: "no_active_task" };
+  if (!prep.tooMany && (await readMeta()).vision !== false && req.page) {
+    prep.body.screenshot = await markedScreenshot(tabId, controls, cleanPage(req.page)) || undefined;
+  }
   if (prep.tooMany) {
     panelStatus("error", "That took more than 20 steps, so I stopped.");
     return { ok: false, error: "too_many_steps" };
@@ -447,6 +670,7 @@ async function planStep(tabId, req) {
     const st = box.st;
     if (!st || st.runId !== prep.runId || st.requestId !== prep.requestId) return null; // stale
     if (typeof res.planningCalls === "number") st.planningCalls = res.planningCalls; // backend is the truth
+    if (Array.isArray(res.plan) && res.plan.length && !st.plan) st.plan = res.plan.slice(0, 8).map((s) => str(s, 120)).filter(Boolean);
     const hint = str(res.hint, 160) || "I couldn't find that here.";
     if (res.targetId == null) {
       st.planned = null;
@@ -531,12 +755,27 @@ async function completeRun(tabId, runId) {
       st.retry = { kind: "complete" };
     }
   });
+  const finished = await withMeta((m) => {
+    const j = m.journey;
+    if (!j || j.status !== "active") return null;
+    j.status = "completed";
+    return { sites: j.sites.length, steps: j.steps.length };
+  });
   if (res) {
-    panelStatus("completed", res.repaired ? "Route updated for the new page layout." : "Route saved.");
+    const journeyNote = finished && finished.sites > 1 ? ` Journey complete: ${finished.steps} verified steps across ${finished.sites} sites.` : "";
+    panelStatus("completed", `${res.repaired ? "Route updated for the new page layout." : "Route saved."}${journeyNote}`);
   } else {
     panelStatus("error", `Couldn't save the route. ${errorText(lastErr)}`);
   }
   await pushState(tabId);
+  const q = (await readMeta()).queue;
+  if (q && q.index + 1 < q.goals.length) {
+    startNextGoal(tabId).catch(() => {});
+  } else if (q) {
+    await withMeta((m) => { m.queue = null; });
+    if (res) panelStatus("completed", `All ${q.goals.length} goals done.`);
+    await pushState(tabId);
+  }
   return { ok: !!res };
 }
 
@@ -544,8 +783,8 @@ async function completeRun(tabId, runId) {
 
 async function retry(tabId, st) {
   const r = st.retry;
-  if (r.kind === "path") return lookUpRoute(tabId, { runId: st.runId, requestId: st.requestId }, r.controls, r.url);
-  if (r.kind === "next") return planStep(tabId, { controls: r.controls, state: r.state, url: r.url, reason: r.reason });
+  if (r.kind === "path") return lookUpRoute(tabId, { runId: st.runId, requestId: st.requestId }, r.controls, r.url, r.page);
+  if (r.kind === "next") return planStep(tabId, { controls: r.controls, state: r.state, url: r.url, page: r.page, reason: r.reason });
   if (r.kind === "complete") {
     await withTab(tabId, (box) => { if (box.st) box.st.retry = null; });
     return completeRun(tabId, st.runId);
@@ -568,8 +807,10 @@ async function onContent(type, p, sender) {
       return { ok: true };
     }
 
-    const goal = typeof p.goal === "string" ? p.goal.trim() : "";
-    if (!goal || goal.length > 200) return { ok: false, error: "invalid_goal" };
+    const goals = splitGoals(typeof p.goal === "string" ? p.goal.trim() : "");
+    if (!goals.length) return { ok: false, error: "invalid_goal" };
+    const goal = goals[0];
+    await withMeta((m) => { m.queue = goals.length > 1 ? { id: crypto.randomUUID(), goals, index: 0 } : null; });
 
     const launch = crypto.randomUUID();
     launches.set(tabId, launch);
@@ -582,7 +823,8 @@ async function onContent(type, p, sender) {
       if (!sessionToken && !localToken) return { ok: false, error: "missing_token" };
 
       const site = hostOf(url);
-      return await startRun(tabId, { ...mapGoal(goal, site), goal, site }, launch, cancelled);
+      await beginJourney(goal, tabId, site);
+      return await startRun(tabId, { ...mapGoal(goal, site), goal, site }, launch, false, cancelled);
     } finally {
       if (!cancelled()) launches.delete(tabId);
     }
@@ -600,13 +842,22 @@ async function onContent(type, p, sender) {
       };
     });
 
+    const metaNow = await readMeta();
+    if (metaNow.journey && metaNow.journey.status === "active" && metaNow.journey.pendingTabId === tabId) {
+      setTimeout(() => handoff(tabId, "loaded"), 0);
+      return { ok: true };
+    }
     return withTab(tabId, (box) => {
       const st = box.st;
       if (!st || !st.active) return { ok: true };
 
       // Results from the previous page cannot update the current run.
       st.requestId++;
-      if (!host || host !== st.site) return { ok: true };
+      if (!host || host !== st.site) {
+        // Same tab, new website: the journey continues here.
+        setTimeout(() => handoff(tabId, "navigated"), 0);
+        return { ok: true };
+      }
 
       return {
         ok: true,
@@ -628,16 +879,16 @@ async function onContent(type, p, sender) {
   }
 
   if (type === "PAGE_SCAN") {
-    return planStep(tabId, { controls: p.controls, state: p.state, url });
+    return planStep(tabId, { controls: p.controls, state: p.state, url, page: p.page });
   }
 
   if (type === "STEP_NOT_FOUND") {
     const controls = cleanControls(p.controls, null);
-    return planStep(tabId, { controls, state: p.state, url, reason: reasonForMissing(p.semanticTarget, controls) });
+    return planStep(tabId, { controls, state: p.state, url, page: p.page, reason: reasonForMissing(p.semanticTarget, controls) });
   }
 
   if (type === "STEP_OFF_ROUTE") {
-    return planStep(tabId, { controls: p.controls, state: p.state, url, reason: "off_route" });
+    return planStep(tabId, { controls: p.controls, state: p.state, url, page: p.page, reason: "off_route" });
   }
 
   if (type === "STEP_COMPLETED") {
@@ -666,6 +917,9 @@ async function onContent(type, p, sender) {
       return { tutorial: st.tutorial };
     });
     if (!out) return { ok: false, error: "stale" };
+    const done = await readTab(tabId);
+    const last = done && done.completedSteps[done.stepIndex - 1];
+    if (last) await recordJourneyStep(done.site, last);
     for (const text of said) await toTab(tabId, "BLUSH_SAY", { text, mode: "info" });
     if (out.tutorial) toPanel("PANEL_TUTORIAL_STEPS", { steps: out.tutorial.steps, currentStep: out.tutorial.index + 1 });
     await pushState(tabId);
@@ -727,23 +981,40 @@ function hostOf(url) {
 
 async function onPanel(type, p, sender) {
   if (type === "PANEL_START") {
-    const goal = typeof p.goal === "string" ? p.goal.trim() : "";
-    if (!goal || goal.length > 200) {
-      panelStatus("invalid_goal", "Type a goal of up to 200 characters.");
+    const text = typeof p.goal === "string" ? p.goal.trim() : "";
+    const goals = splitGoals(text);
+    if (!text || text.length > 1200 || !goals.length) {
+      panelStatus("invalid_goal", "Type a goal (or a few, separated by commas or \"then\").");
       return { ok: false, error: "invalid_goal" };
     }
+    const goal = goals[0];
+    await withMeta((m) => { m.queue = goals.length > 1 ? { id: crypto.randomUUID(), goals, index: 0 } : null; });
     const tabId = await resolveTab(sender, p.windowId);
     const ping = await pingTab(tabId);
     if (!ping) { panelStatus("unsupported_page", "KoiPilot can't run on this page."); return { ok: false, error: "unsupported_page" }; }
     const site = hostOf(ping.url);
+    await beginJourney(goal.slice(0, 200), tabId, site);
     return startRun(tabId, { ...mapGoal(goal, site), goal: goal.slice(0, 200), site });
   }
 
+  if (type === "PANEL_SET_VISION") {
+    await withMeta((m) => { m.vision = p.enabled !== false; });
+    return { ok: true, vision: p.enabled !== false };
+  }
+
+  if (type === "PANEL_RESUME") {
+    const j = (await readMeta()).journey;
+    if (!j || j.status !== "active" || j.offerTabId == null) return { ok: false, error: "no_journey" };
+    return handoff(j.offerTabId, "resume");
+  }
+
   if (type === "PANEL_STOP") {
-    const tabId = await runTab(sender, p.windowId);
-    if (tabId == null) return { ok: true };
-    await stopTab(tabId);
-    return { ok: true };
+    const meta = await readMeta();
+    const tabId = meta.journey && meta.journey.tabId != null ? meta.journey.tabId : await runTab(sender, p.windowId);
+    if (tabId != null) await stopTab(tabId);
+    await withMeta((m) => { m.queue = null; if (m.journey && m.journey.status === "active") m.journey.status = "stopped"; });
+    if (tabId == null) { panelStatus("stopped", "Stopped. Blush is resting."); await pushState(null); }
+    return { ok: true, stopped: true };
   }
 
   if (type === "PANEL_REPEAT") {
@@ -782,11 +1053,10 @@ async function onPanel(type, p, sender) {
     try {
       const res = await api("/voice", { hint });
       if (typeof res.audioBase64 !== "string" || !/^audio\//.test(String(res.mime))) throw new Error("bad audio");
-      toPanel("PANEL_AUDIO", { audioBase64: res.audioBase64, mime: res.mime });
-      return { ok: true };
+      return { ok: true, audioBase64: res.audioBase64, mime: res.mime };
     } catch (e) {
-      panelStatus("voice_unavailable", `Voice isn't available right now (${str(e && e.message, 80) || "unknown error"}).`);
-      return { ok: false, error: "voice_failed" };
+      // The panel falls back to the browser's own voice and shows this reason.
+      return { ok: false, error: "voice_failed", reason: str(e && e.message, 100) || "unknown error" };
     }
   }
 
@@ -900,11 +1170,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 
-chrome.tabs.onActivated.addListener(({ tabId }) => {
-  withMeta((m) => { if (m.ready[tabId]) m.ready[tabId].at = Date.now(); });
+// Tabs opened from the journey's tab (links, "open in new tab") are part of the journey.
+chrome.tabs.onCreated.addListener((tab) => {
+  withMeta((m) => {
+    const j = m.journey;
+    if (j && j.status === "active" && tab.openerTabId != null && (tab.openerTabId === j.tabId || (j.childTabs || []).includes(tab.openerTabId))) {
+      (j.childTabs ||= []).push(tab.id);
+    }
+  });
+});
+
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  await withMeta((m) => { if (m.ready[tabId]) m.ready[tabId].at = Date.now(); });
+  const j = (await readMeta()).journey;
+  if (!j || j.status !== "active" || j.tabId === tabId) {
+    if (j && j.offerTabId != null && j.tabId === tabId) { await withMeta((m) => { if (m.journey) m.journey.offerTabId = null; }); await pushState(null); }
+    return;
+  }
+  if ((j.childTabs || []).includes(tabId) || j.tabId == null) {
+    handoff(tabId, "tab_switch"); // a tab the task opened: continue automatically
+  } else {
+    // Any other tab (chat, mail…): ask first instead of taking it over.
+    await withMeta((m) => { if (m.journey) m.journey.offerTabId = tabId; });
+    panelStatus("journey_offer", `Your task “${j.goal}” is on another tab. Press “Continue my task on this tab” to bring Blush here.`);
+    await pushState(j.tabId);
+  }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  withMeta((m) => { delete m.ready[tabId]; if (m.activeTabId === tabId) m.activeTabId = null; });
+  withMeta((m) => {
+    delete m.ready[tabId];
+    if (m.activeTabId === tabId) m.activeTabId = null;
+    if (m.journey && m.journey.tabId === tabId) m.journey.tabId = null; // the journey waits for the next tab
+  });
   withTab(tabId, (box) => { box.st = null; });
 });
