@@ -6,7 +6,7 @@ Prarthana had the instructions open during a Google Cloud Arcade lab and still c
 <!-- whack:start id=snapshot -->
 ## At a glance
 
-> Blush the pixel fish shows you where to click, checks it worked, and remembers it.
+> Open Blush’s floating pixel-art pond to ask about the current page.
 
 | | |
 |---|---|
@@ -16,9 +16,9 @@ Prarthana had the instructions open during a Google Cloud Arcade lab and still c
 | Stack | AWS SDK for JavaScript v3, Chrome extension (Manifest V3), AWS SAM, Amazon API Gateway, AWS Lambda (nodejs22.x), Amazon DynamoDB, AWS Systems Manager Parameter Store, Groq (LLM inference) |
 | AI | Groq (LLM inference), ElevenLabs (text-to-speech), `eleven_flash_v2_5` |
 | Interfaces | Chrome side panel + on-page guide · 6 HTTP endpoints |
-| Codebase | JavaScript (16), CSS (3), HTML (2) · 1 test file |
+| Codebase | JavaScript (22), CSS (3), HTML (3) · 1 test file |
 
-<!-- whack:facts=071116e8cbe2 -->
+<!-- whack:facts=95caee48d3f7 -->
 <!-- whack:end id=snapshot -->
 
 ## What makes a route worth remembering?
@@ -104,7 +104,7 @@ the same "where is the setting?" question is planned from scratch again and agai
 ```mermaid
 flowchart LR
   user([User])
-  ext["Chrome extension<br/>side panel · on-page guide · service worker"]
+  ext["Chrome extension<br/>on-page guide · service worker"]
   user --> ext
   api["Amazon API Gateway"]
   fn["AWS Lambda"]
@@ -121,11 +121,9 @@ flowchart LR
 ```
 
 1. **On the page:** [`page-reader.js`](extension/page-reader.js): Reads the page's visible controls as semantic data. (4 content scripts)
-2. **Side panel:** the user types a goal in [`extension/panel.html`](extension/panel.html).
-3. **Service worker:** [`background.js`](extension/background.js): The only place that talks to the backend.
-4. **Backend:** API Gateway → Lambda in [`backend/aws`](backend/aws), serving `/ask`, `/complete`, `/health`, `/next`, `/path`, `/voice`.
-5. **AI:** Groq (LLM inference) and ElevenLabs (text-to-speech), called from the backend so keys never ship in the client.
-6. **Memory:** results are stored in DynamoDB so later runs can reuse them.
+2. **Backend:** API Gateway → Lambda in [`backend/aws`](backend/aws), serving `/ask`, `/complete`, `/health`, `/next`, `/path`, `/voice`.
+3. **AI:** Groq (LLM inference) and ElevenLabs (text-to-speech), called from the backend so keys never ship in the client.
+4. **Memory:** results are stored in DynamoDB so later runs can reuse them.
 <!-- whack:end id=architecture -->
 
 <!-- whack:start id=permissions -->
@@ -133,7 +131,6 @@ flowchart LR
 
 | Permission | Why it is needed |
 |---|---|
-| `sidePanel` | Shows the side panel where you type a goal |
 | `storage` | Keeps run state and settings in the browser |
 | `activeTab` | Works only on the tab you start a task in |
 | `scripting` | Adds the on-page guide to the current tab |
@@ -216,7 +213,7 @@ Configured through `AI_KEY_PARAMETER`, `AI_MODEL_ID`, `BEDROCK_MODEL_ID`, `ELEVE
 | AWS Systems Manager Parameter Store | Cloud | [`backend/aws/app.mjs`](backend/aws/app.mjs) |
 | Groq (LLM inference) | AI | [`backend/aws/bedrock.mjs`](backend/aws/bedrock.mjs) |
 | ElevenLabs (text-to-speech) | AI | [`backend/aws/voice.mjs`](backend/aws/voice.mjs) |
-| Chrome Extension APIs | Client | [`extension/background.js`](extension/background.js) |
+| Chrome Extension APIs | Client | [`extension/background-core.js`](extension/background-core.js) |
 | HTML Canvas | Client | [`extension/overlay.js`](extension/overlay.js) |
 <!-- whack:end id=tech -->
 
@@ -272,5 +269,5 @@ Then commit as usual, or run `node tools/whack/cli.mjs commit` to review the sug
 **brainwave** · AI/ML implementations
 - clean repo with final extension, backend and brownie toolkit (`be91c39`, 2026-12-01)
 
-*3 of the last 24 commits (13%) follow the convention.*
+*3 of the last 25 commits (12%) follow the convention.*
 <!-- whack:end id=changelog -->
