@@ -34,7 +34,8 @@ export function guidanceKey(body, startState = body?.start?.state) {
   const goal = guidanceGoal(body).normalize("NFKC").toLowerCase();
   if (!goal) return null;
   return "GUIDANCE#" + createHash("sha256")
-    .update(JSON.stringify([site, body.task, startState, goal])).digest("hex");
+    // "v2": routes saved before the planner fix are ignored, so no bad replay survives.
+    .update(JSON.stringify(["v2", site, body.task, startState, goal])).digest("hex");
 }
 
 export function cleanTarget(target) {

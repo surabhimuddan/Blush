@@ -13,8 +13,8 @@ import {
 } from "./routes.mjs";
 
 import { planGuidance, planReturnsStep } from "./planner.mjs";
-import { answerQuestion } from "./bedrock.mjs";
-import { allowedGuidanceChecks, cleanTarget, guidanceKey } from "./guidance.mjs";
+import { answerQuestion, modelConfigured } from "./bedrock.mjs";
+import { allowedGuidanceChecks, boundedText, cleanTarget, guidanceKey } from "./guidance.mjs";
 import { synthesizeHint } from "./voice.mjs";
 
 const POST_ENDPOINTS = new Set([
@@ -30,6 +30,13 @@ const ssm = new SSMClient({
 });
 
 const secretReads = new Map();
+
+// Short reason for a failed AWS call, shown in the panel so problems are visible.
+function errorDetail(error) {
+  const name = typeof error?.name === "string" ? error.name : "Error";
+  const message = typeof error?.message === "string" ? error.message.slice(0, 90) : "";
+  return `(${name}: ${message})`;
+}
 
 function json(body, status = 200) {
   return Response.json(body, {
@@ -93,7 +100,7 @@ function validPlannerRequest(body) {
   return true;
 }
 
-export async function handleRequest(request) {
+export async function handleRequest(request, dependencies = {}) {
   const { pathname } = new URL(request.url);
 
   if (request.method === "GET" && pathname === "/health") {
@@ -109,8 +116,10 @@ export async function handleRequest(request) {
 
   let demoToken;
 
+  const getSecret = dependencies.readSecret || readSecret;
+
   try {
-    demoToken = await readSecret(process.env.DEMO_TOKEN_PARAMETER_NAME);
+    demoToken = await getSecret(process.env.DEMO_TOKEN_PARAMETER_NAME);
   } catch {
     return json(
       { error: "Authentication is not configured" },
@@ -135,11 +144,13 @@ export async function handleRequest(request) {
       return json({ error: "Voice is unavailable." }, 503);
     }
     try {
-      const apiKey = await readSecret(ELEVENLABS_KEY_PARAMETER);
-      if (!await reserveProviderCall("ELEVENLABS", ELEVENLABS_CALL_LIMIT)) {
+      const apiKey = await getSecret(ELEVENLABS_KEY_PARAMETER);
+      const reserveCall = dependencies.reserveProviderCall || reserveProviderCall;
+      if (!await reserveCall("ELEVENLABS", ELEVENLABS_CALL_LIMIT)) {
         return json({ error: "Voice limit reached." }, 429);
       }
-      return json(await synthesizeHint(hint, apiKey, ELEVENLABS_VOICE_ID));
+      const speak = dependencies.synthesizeHint || synthesizeHint;
+      return json(await speak(hint, apiKey, ELEVENLABS_VOICE_ID));
     } catch {
       return json({ error: "Voice synthesis failed." }, 502);
     }
@@ -163,8 +174,8 @@ export async function handleRequest(request) {
         ? body.site.slice(0, 253)
         : "";
 
-    if (!process.env.BEDROCK_MODEL_ID) {
-      return json({ error: "Question answering is unavailable." }, 503);
+    if (!modelConfigured()) {
+      return json({ error: "Question answering is unavailable (AI_MODEL_ID or AI_KEY_PARAMETER is not set)." }, 503);
     }
 
     try {
@@ -174,6 +185,7 @@ export async function handleRequest(request) {
       const answer = await answerQuestion(question, site);
       return json({ answer });
     } catch (error) {
+      console.error("ask failed", error);
       if (error?.status === 429) {
         return json(
           { error: "The model is busy. Try again shortly." },
@@ -183,13 +195,13 @@ export async function handleRequest(request) {
 
       if (error?.status === 503) {
         return json(
-          { error: "Question answering is unavailable." },
+          { error: `Question answering is unavailable. ${errorDetail(error.cause || error)}` },
           503
         );
       }
 
       return json(
-        { error: "Could not answer the question. Try again." },
+        { error: `Could not answer the question. ${errorDetail(error)}` },
         502
       );
     }
@@ -214,7 +226,8 @@ export async function handleRequest(request) {
     ? body.controls.flatMap(control => {
         const target = cleanTarget(control);
         return target && typeof control.id === "string" && /^c\d{1,5}$/.test(control.id)
-          ? [{ id: control.id, role: target.role, label: target.label }] : [];
+          ? [{ id: control.id, role: target.role, label: target.label, heading: target.nearbyHeading, area: target.context,
+              href: boundedText(control.href, 80), hint: boundedText(control.hint, 60) }] : [];
       })
     : [];
   if (generalKey
@@ -226,9 +239,9 @@ export async function handleRequest(request) {
     );
   }
 
-  if (!process.env.BEDROCK_MODEL_ID) {
+  if (!modelConfigured()) {
     return json(
-      { error: "Planner is unavailable" },
+      { error: "Planner is unavailable (AI_MODEL_ID or AI_KEY_PARAMETER is not set)" },
       503
     );
   }
@@ -253,9 +266,10 @@ export async function handleRequest(request) {
       source: "planner",
       planningCalls,
     });
-  } catch {
+  } catch (error) {
+    console.error("planner failed", error);
     return json(
-      { error: "Planner request failed" },
+      { error: `Planner request failed. ${errorDetail(error.cause || error)}` },
       502
     );
   }

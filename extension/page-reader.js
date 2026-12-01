@@ -4,7 +4,7 @@ globalThis.KP = globalThis.KP || {};
 
 (() => {
   const DEBUG = false;
-  const MAX_CONTROLS = 150;
+  const MAX_CONTROLS = 300;
   const MAX_LABEL = 80;
   const MAX_HEADING = 60;
   const MAX_CONTEXT = 60;
@@ -101,6 +101,33 @@ globalThis.KP = globalThis.KP || {};
     const title = clean(el.getAttribute("title"), MAX_LABEL);
     if (title) return title;
     return clean(el.getAttribute("placeholder"), MAX_LABEL);
+  }
+
+  // Where a link goes: same-site path only (no query or hash), so the planner can match goals like "settings".
+  function hrefOf(el) {
+    if (el.tagName !== "A") return "";
+    try {
+      const u = new URL(el.href, location.href);
+      if (!/^https?:$/.test(u.protocol)) return "";
+      return clean(u.host === location.host ? u.pathname : u.host + u.pathname, 80);
+    } catch { return ""; }
+  }
+
+  // Short facts a sighted user gets from the look of a control: opens a menu, is an avatar, is open.
+  function hintOf(el) {
+    const hints = [];
+    const popup = (el.getAttribute("aria-haspopup") || "").toLowerCase();
+    if (popup && popup !== "false") hints.push(popup === "dialog" ? "opens dialog" : "opens menu");
+    if (el.tagName === "SUMMARY") hints.push("toggles section");
+    const expanded = el.getAttribute("aria-expanded");
+    if (expanded === "true") hints.push("expanded");
+    else if (expanded === "false" && !hints.length) hints.push("opens panel");
+    const img = el.querySelector && el.querySelector("img");
+    const cls = String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || "");
+    // Avatar buttons open the account menu; avatar images inside ordinary links (repo owners, authors) don't.
+    if (el.tagName !== "A" && ((img && (/avatar|profile/i.test(img.className) || /^@/.test(img.getAttribute("alt") || ""))) || /avatar|profile|user-?menu|account/i.test(cls))) hints.push("profile/avatar menu");
+    if (el.getAttribute("aria-current") && el.getAttribute("aria-current") !== "false") hints.push("current page");
+    return hints.join(", ");
   }
 
   function roleOf(el) {
@@ -264,7 +291,9 @@ globalThis.KP = globalThis.KP || {};
           role,
           label,
           nearbyHeading: headingOf(el, headingCache),
-          context: contextOf(el)
+          context: contextOf(el),
+          href: hrefOf(el),
+          hint: hintOf(el)
         });
         map.set(id, el);
       } catch (e) {

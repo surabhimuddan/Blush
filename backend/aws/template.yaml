@@ -11,14 +11,25 @@ Parameters:
 
   BedrockCallLimit:
     Type: Number
-    Default: 0
+    Default: 200
     MinValue: 0
     MaxValue: 1000
     Description: Total inference attempts allowed by this stack's route table
 
   BedrockModelId:
     Type: String
-    Description: Bedrock model ID enabled in the selected AWS region
+    Default: ''
+    Description: Unused while the brain is Groq; kept for rollback
+
+  AiModelId:
+    Type: String
+    Default: openai/gpt-oss-20b
+    Description: Groq model used for /next and /ask
+
+  AiKeyParameter:
+    Type: String
+    AllowedPattern: '/[A-Za-z0-9_./-]+'
+    Description: Standard SSM SecureString path holding the Groq API key
 
   ElevenLabsKeyParameter:
     Type: String
@@ -40,8 +51,9 @@ Parameters:
 
   BedrockInvokeArns:
     Type: CommaDelimitedList
-    AllowedPattern: 'arn:[^:]+:bedrock:[^:]+:[^:]*:[A-Za-z0-9_./:-]+'
-    Description: Exact model ARN or inference profile and destination model ARNs
+    Default: '*'
+    AllowedPattern: '\*|arn:[^:]+:bedrock:[^:*]+:[^:]*:[A-Za-z0-9_./:*-]+'
+    Description: Model or inference profile ARNs; '*' allows any Bedrock model for the demo
 
 Conditions:
   HasElevenLabsKey: !Not [!Equals [!Ref ElevenLabsKeyParameter, '']]
@@ -106,6 +118,7 @@ Resources:
                   - ssm:GetParameter
                 Resource:
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DemoTokenParameterName}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AiKeyParameter}
                   - !If
                     - HasElevenLabsKey
                     - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ElevenLabsKeyParameter}
@@ -125,7 +138,7 @@ Resources:
       Handler: index.handler
       CodeUri: ./
       Role: !GetAtt BlushLambdaRole.Arn
-      Timeout: 22
+      Timeout: 29
       MemorySize: 256
       ReservedConcurrentExecutions: 2
       Environment:
@@ -133,6 +146,8 @@ Resources:
           ROUTES_TABLE: !Ref BlushRouteMemory
           DEMO_TOKEN_PARAMETER_NAME: !Ref DemoTokenParameterName
           BEDROCK_MODEL_ID: !Ref BedrockModelId
+          AI_MODEL_ID: !Ref AiModelId
+          AI_KEY_PARAMETER: !Ref AiKeyParameter
           BEDROCK_CALL_LIMIT: !Ref BedrockCallLimit
           ELEVENLABS_KEY_PARAMETER: !Ref ElevenLabsKeyParameter
           ELEVENLABS_VOICE_ID: !Ref ElevenLabsVoiceId

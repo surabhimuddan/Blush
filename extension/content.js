@@ -360,7 +360,11 @@ globalThis.KP = globalThis.KP || {};
     if (run && run.runId === p.runId) return; // already running here
     stopRun();
     run = {
-      runId: p.runId, task: p.task, site: p.site, goal: "", goalKey: "",
+       runId: p.runId,
+      task: p.task,
+      site: p.site,
+      goal: typeof p.goal === "string" ? p.goal : "",
+      goalKey: typeof p.goalKey === "string" ? p.goalKey : "",
       start: p.start || startInfo(),
       route: p.route && Array.isArray(p.route.steps) ? p.route : null,
       stepIndex: Number.isInteger(p.stepIndex) ? p.stepIndex : 0,

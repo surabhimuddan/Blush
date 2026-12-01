@@ -4,7 +4,7 @@
 // async continuation against stale runs/requests.
 import { API_BASE, DEBUG } from "./config.js";
 
-const TIMEOUT_MS = 25000;
+const TIMEOUT_MS = 30000;
 const MAX_STEPS = 20;
 const MAX_CONTROLS = 150;
 const COMPLETE_RETRIES = 2;
@@ -31,6 +31,14 @@ const str = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().s
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const norm = (t) => String(t || "").toLowerCase().replace(/\s+/g, " ").trim();
 
+// Model answers can contain markdown; the panel and Blush's bubble show plain text.
+function plainAnswer(text) {
+  return typeof text === "string"
+    ? text.replace(/```[a-z]*\n?/gi, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1")
+        .replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s+/gm, "").replace(/^\s*[-*]\s+/gm, "• ")
+    : "";
+}
+
 function goalKeyOf(goal) {
   return goal.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 }
@@ -42,15 +50,36 @@ function cleanTarget(t) {
   return { role, label, nearbyHeading: str(t.nearbyHeading, 60), context: str(t.context, 60) };
 }
 
-function cleanControls(list) {
+function cleanControls(list, goal = "") {
   if (!Array.isArray(list)) return [];
   const out = [];
-  for (const c of list.slice(0, MAX_CONTROLS)) {
+  for (const c of list.slice(0, 300)) {
     const t = cleanTarget(c);
     const id = str(c && c.id, 10);
-    if (t && /^c\d+$/.test(id)) out.push({ id, ...t });
+    if (t && /^c\d+$/.test(id)) out.push({ id, ...t, href: str(c.href, 80), hint: str(c.hint, 60) });
   }
-  return out;
+  // goal === null: keep everything for now; planStep picks per goal before calling the backend.
+  return goal !== null && out.length > MAX_CONTROLS ? pickForGoal(out, goal) : out;
+}
+
+// Pages with more controls than the backend accepts: keep the ones that look related to the goal,
+// plus menus and navigation, in their original page order.
+const STOP = new Set(["the", "a", "an", "to", "my", "in", "on", "of", "for", "and", "how", "do", "i", "go", "open", "find", "page", "please", "want", "can", "you", "me"]);
+function goalWords(goal) {
+  return norm(goal).split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !STOP.has(w));
+}
+function pickForGoal(controls, goal) {
+  const words = goalWords(goal);
+  const scored = controls.map((c, i) => {
+    const hay = norm(`${c.label} ${c.href} ${c.nearbyHeading} ${c.context}`);
+    let s = 0;
+    for (const w of words) if (hay.includes(w)) s += norm(c.label).includes(w) ? 3 : 2;
+    if (/menu|dialog|panel|avatar/.test(c.hint)) s += 1;
+    if (/nav|banner|header|navigation/.test(norm(c.context))) s += 0.5;
+    return { c, i, s };
+  });
+  const keep = scored.slice().sort((a, b) => b.s - a.s || a.i - b.i).slice(0, MAX_CONTROLS);
+  return keep.sort((a, b) => a.i - b.i).map((x) => x.c);
 }
 
 function cleanStart(s) {
@@ -147,6 +176,7 @@ function panelPayload(st, muted) {
     muted: !!muted,
     verifiedRuns: st ? st.verifiedRuns : 0,
     planningCalls: st ? st.planningCalls : 0,
+    currentHint: st ? st.currentHint : "",
     tutorialSteps: st && st.tutorial ? st.tutorial.steps : null
   };
 }
@@ -170,7 +200,9 @@ async function api(path, body) {
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
     const headers = { "Content-Type": "application/json" };
-    const { demoToken } = await S.get("demoToken");
+    // Session storage first; local storage keeps the token across Chrome restarts.
+    let { demoToken } = await S.get("demoToken");
+    if (!demoToken) ({ demoToken } = await chrome.storage.local.get("demoToken"));
     if (typeof demoToken === "string" && demoToken) headers.Authorization = `Bearer ${demoToken}`;
     const res = await fetch(API_BASE + path, {
       method: body === undefined ? "GET" : "POST",
@@ -187,7 +219,7 @@ async function api(path, body) {
     }
     return isObj(data) ? data : {};
   } catch (e) {
-    if (e.name === "AbortError") { const t = new Error("The backend took too long (25 s)."); t.network = true; throw t; }
+    if (e.name === "AbortError") { const t = new Error("The backend took too long (30 s)."); t.network = true; throw t; }
     if (!e.status) e.network = true;
     throw e;
   } finally {
@@ -206,15 +238,16 @@ const isExtensionPage = (url) => typeof url === "string" && url.startsWith(chrom
 
 // The panel's tab: the active page in the panel's window if it has our content script.
 // If the panel is itself a tab (dev panel), the most recent page that sent CONTENT_READY.
-async function resolveTab(sender) {
+async function resolveTab(sender, panelWindowId = null) {
   const meta = await readMeta();
-  let windowId = sender.tab ? sender.tab.windowId : null;
+  let windowId = sender.tab ? sender.tab.windowId : (Number.isInteger(panelWindowId) ? panelWindowId : null);
   if (windowId == null) {
     try { windowId = (await chrome.windows.getLastFocused({ windowTypes: ["normal"] })).id; } catch { windowId = null; }
   }
   const [active] = await chrome.tabs.query(windowId != null ? { active: true, windowId } : { active: true, lastFocusedWindow: true });
   if (active && !(sender.tab && sender.tab.id === active.id)) {
-    return meta.ready[active.id] ? active.id : null; // e.g. chrome:// or Web Store → unsupported
+    // Let the caller ping it: a tab can have the content script even if its CONTENT_READY was missed.
+    return active.id;
   }
   const candidates = Object.entries(meta.ready)
     .filter(([, r]) => windowId == null || r.windowId === windowId)
@@ -223,13 +256,13 @@ async function resolveTab(sender) {
 }
 
 // Prefer the tab with a running task (Stop, Repeat, Ask…), else resolve as above.
-async function runTab(sender) {
+async function runTab(sender, panelWindowId = null) {
   const meta = await readMeta();
   if (meta.activeTabId != null) {
     const st = await readTab(meta.activeTabId);
     if (st && st.active) return meta.activeTabId;
   }
-  return resolveTab(sender);
+  return resolveTab(sender, panelWindowId);
 }
 
 async function forgetReady(tabId) {
@@ -276,7 +309,7 @@ async function startRun(tabId, info, runId = crypto.randomUUID()) {
     return { ok: false, error: "unsupported_page" };
   }
   const start = cleanStart(reply.start);
-  const controls = cleanControls(reply.controls);
+  const controls = cleanControls(reply.controls, null);
   const ids = await withTab(tabId, (box) => {
     if (!box.st || box.st.runId !== runId) return null;
     box.st.start = start;
@@ -357,7 +390,8 @@ function nextGuidable(tutorial, from) {
 
 // POST /next with the page's controls → STEP_RESULT to the tab.
 async function planStep(tabId, req) {
-  const controls = cleanControls(req.controls);
+  const goalNow = await readTab(tabId).then((s) => (s ? s.goal || currentInstruction(s) || "" : ""));
+  const controls = cleanControls(req.controls, goalNow);
   const prep = await withTab(tabId, (box) => {
     const st = box.st;
     if (!st || !st.active) return null;
@@ -366,7 +400,8 @@ async function planStep(tabId, req) {
     st.status = "planning";
     st.retry = { kind: "next", controls, state: req.state, url: req.url, reason: req.reason || null };
     const body = {
-      runId: st.runId, site: st.site, task: st.task, state: str(req.state, 200), controls,
+      runId: st.runId, site: st.site, task: st.task, start: st.start, state: str(req.state, 200), controls,
+      pagePath: (() => { try { return str(new URL(req.url).pathname, 200); } catch { return ""; } })(),
       allowedChecks: ALLOWED_CHECKS[st.task] || [], previousSteps: st.completedSteps.filter(Boolean)
     };
     if (req.reason) body.reason = req.reason;
@@ -513,19 +548,39 @@ async function onContent(type, p, sender) {
   const url = sender.url || "";
 
   if (type === "CONTENT_READY") {
-    let host = "";
-    try { host = new URL(url).host; } catch { /* ignore */ }
-    await withMeta((m) => { m.ready[tabId] = { windowId: sender.tab.windowId, at: Date.now(), host }; });
+    if (sender.frameId !== 0) return { ok: true };
+
+    const host = hostOf(url);
+    await withMeta((meta) => {
+      meta.ready[tabId] = {
+        windowId: sender.tab.windowId,
+        at: Date.now(),
+        host
+      };
+    });
+
     return withTab(tabId, (box) => {
       const st = box.st;
       if (!st || !st.active) return { ok: true };
-      st.requestId++; // a new page: anything planned for the old page is stale
+
+      // Results from the previous page cannot update the current run.
+      st.requestId++;
+      if (!host || host !== st.site) return { ok: true };
+
       return {
         ok: true,
         type: "TASK_RESUME",
         payload: {
-          runId: st.runId, task: st.task, site: st.site, start: st.start, stepIndex: st.stepIndex,
-          pendingCheck: st.pendingCheck, route: st.route, completedSteps: st.completedSteps
+          runId: st.runId,
+          task: st.task,
+          site: st.site,
+          goal: st.goal || "",
+          goalKey: st.goalKey || "",
+          start: st.start,
+          stepIndex: st.stepIndex,
+          pendingCheck: st.pendingCheck,
+          route: st.route,
+          completedSteps: st.completedSteps
         }
       };
     });
@@ -536,7 +591,7 @@ async function onContent(type, p, sender) {
   }
 
   if (type === "STEP_NOT_FOUND") {
-    const controls = cleanControls(p.controls);
+    const controls = cleanControls(p.controls, null);
     return planStep(tabId, { controls, state: p.state, url, reason: reasonForMissing(p.semanticTarget, controls) });
   }
 
@@ -636,7 +691,7 @@ async function onPanel(type, p, sender) {
       panelStatus("invalid_goal", "Type a goal of up to 200 characters.");
       return { ok: false, error: "invalid_goal" };
     }
-    const tabId = await resolveTab(sender);
+    const tabId = await resolveTab(sender, p.windowId);
     const ping = await pingTab(tabId);
     if (!ping) { panelStatus("unsupported_page", "KoiPilot can't run on this page."); return { ok: false, error: "unsupported_page" }; }
     const site = hostOf(ping.url);
@@ -644,14 +699,14 @@ async function onPanel(type, p, sender) {
   }
 
   if (type === "PANEL_STOP") {
-    const tabId = await runTab(sender);
+    const tabId = await runTab(sender, p.windowId);
     if (tabId == null) return { ok: true };
     await stopTab(tabId);
     return { ok: true };
   }
 
   if (type === "PANEL_REPEAT") {
-    const tabId = await runTab(sender);
+    const tabId = await runTab(sender, p.windowId);
     if (tabId == null) return { ok: false, error: "no_tab" };
     const st = await readTab(tabId);
     if (st && st.retry) return retry(tabId, st);
@@ -669,7 +724,7 @@ async function onPanel(type, p, sender) {
   }
 
   if (type === "PANEL_GET_STATE") {
-    const tabId = await runTab(sender);
+    const tabId = await runTab(sender, p.windowId);
     const payload = await pushState(tabId);
     return { ok: true, type: "PANEL_STATE", payload };
   }
@@ -689,7 +744,7 @@ async function onPanel(type, p, sender) {
       toPanel("PANEL_AUDIO", { audioBase64: res.audioBase64, mime: res.mime });
       return { ok: true };
     } catch (e) {
-      panelStatus("voice_unavailable", "Voice isn't available right now.");
+      panelStatus("voice_unavailable", `Voice isn't available right now (${str(e && e.message, 80) || "unknown error"}).`);
       return { ok: false, error: "voice_failed" };
     }
   }
@@ -700,7 +755,7 @@ async function onPanel(type, p, sender) {
       panelStatus("invalid_question", "Ask a question of up to 300 characters.");
       return { ok: false, error: "invalid_question" };
     }
-    const tabId = await runTab(sender);
+    const tabId = await runTab(sender, p.windowId);
     const st = tabId != null ? await readTab(tabId) : null;
     const page = await pingTab(tabId); // controls only if a task is running there (passive otherwise)
     const running = !!(st && st.active && page && page.active);
@@ -719,7 +774,7 @@ async function onPanel(type, p, sender) {
       panelStatus("error", errorText(e));
       return { ok: false, error: "ask_failed" };
     }
-    const answer = str(res.answer, 240) || "Hmm, I'm not sure.";
+    const answer = str(plainAnswer(res.answer), 240) || "Hmm, I'm not sure.";
     if (page) await toTab(tabId, "BLUSH_SAY", { text: answer, mode: "answer" });
     toPanel("PANEL_ANSWER", { question, answer });
     return { ok: true };
@@ -733,7 +788,7 @@ async function onPanel(type, p, sender) {
       panelStatus("invalid_tutorial", "Paste up to 4,000 characters of text and/or up to 5 PNG/JPEG/WebP screenshots (4 MB each).");
       return { ok: false, error: "invalid_tutorial" };
     }
-    const tabId = await resolveTab(sender);
+    const tabId = await resolveTab(sender, p.windowId);
     const ping = await pingTab(tabId);
     if (!ping) { panelStatus("unsupported_page", "KoiPilot can't run on this page."); return { ok: false, error: "unsupported_page" }; }
     const site = hostOf(ping.url);
@@ -766,7 +821,7 @@ async function onPanel(type, p, sender) {
   }
 
   if (type === "PANEL_OPENED") {
-    const tabId = await runTab(sender);
+    const tabId = await runTab(sender, p.windowId);
     const meta = await readMeta();
     if (!meta.greeted) {
       const page = await pingTab(tabId);

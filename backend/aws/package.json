@@ -5,6 +5,9 @@
   "private": true,
   "type": "module",
   "description": "AWS backend source for the Blush browser extension",
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.900.0",
     "@aws-sdk/client-dynamodb": "^3.900.0",

@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+backend/.mock-store.json
+backend/.mock-store.json.tmp
+
+# AWS SAM generated build/deployment artifacts
+.aws-sam/
+
+# Local tooling and scratch
+.wrangler/
+*.zip
+dev-local/
+extension/dev-panel.*
