@@ -257,7 +257,7 @@ Then commit as usual, or run `node tools/whack/cli.mjs commit` to review the sug
 **whack** · New features
 - add commit classifier hooks and personalized readme action (`2a560f6`, 2026-12-01)
 
-*1 of the last 20 commits (5%) follow the convention.*
+*1 of the last 21 commits (5%) follow the convention.*
 <!-- whack:end id=changelog -->
 
 <!-- whack:start id=doccheck -->
