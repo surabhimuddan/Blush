@@ -162,6 +162,8 @@ sam build
 sam deploy --guided
 ```
 
+Deploy parameters: `DemoTokenParameterName`, `BedrockCallLimit`, `BedrockModelId`, `AiModelId`, `AiKeyParameter`, `ElevenLabsKeyParameter`, `ElevenLabsVoiceId`, `ElevenLabsCallLimit`, `BedrockInvokeArns`. Secrets are referenced by SSM parameter name, never pasted into the template.
+
 **Local development**
 
 ```sh
@@ -257,3 +259,15 @@ node tools/whack/cli.mjs install
 
 Then commit as usual, or run `node tools/whack/cli.mjs commit` to review the suggestion interactively.
 <!-- whack:end id=workflow -->
+
+<!-- whack:start id=changelog -->
+## Recent changes
+
+**whack** · New features
+- add commit classifier hooks and personalized readme action (`2a560f6`, 2026-12-01)
+
+**brainwave** · AI/ML implementations
+- clean repo with final extension, backend and brownie toolkit (`be91c39`, 2026-12-01)
+
+*2 of the last 23 commits (9%) follow the convention.*
+<!-- whack:end id=changelog -->
