@@ -14,11 +14,11 @@ Prarthana had the instructions open during a Google Cloud Arcade lab and still c
 | Why that type | extension/manifest.json is a Manifest V3 extension; problem statement wording |
 | Built for | wHACKiest 2026 · CodeRIT, MSRIT · Track 2 — Beyond the Browser · Team Shared 21 |
 | Stack | AWS SDK for JavaScript v3, Chrome extension (Manifest V3), AWS SAM, Amazon API Gateway, AWS Lambda (nodejs22.x), Amazon DynamoDB, AWS Systems Manager Parameter Store, Groq (LLM inference) |
-| AI | Groq (LLM inference), ElevenLabs (text-to-speech), `eleven_flash_v2_5` |
+| AI | Groq (LLM inference), ElevenLabs (text-to-speech), `openai/gpt-oss-20b`, `eleven_flash_v2_5` |
 | Interfaces | Chrome side panel + on-page guide · 6 HTTP endpoints |
-| Codebase | JavaScript (23), HTML (4), CSS (3) · 1 test file |
+| Codebase | JavaScript (24), HTML (5), CSS (3) · 1 test file |
 
-<!-- whack:facts=c206e8e2e0d1 -->
+<!-- whack:facts=1e5d299bce31 -->
 <!-- whack:end id=snapshot -->
 
 ## What makes a route worth remembering?
@@ -179,7 +179,7 @@ cd backend && node mock.mjs
 | Groq (LLM inference) | [`backend/aws/bedrock.mjs`](backend/aws/bedrock.mjs) |
 | ElevenLabs (text-to-speech) | [`backend/aws/voice.mjs`](backend/aws/voice.mjs) |
 
-Models referenced in code: `eleven_flash_v2_5` ([`backend/aws/voice.mjs`](backend/aws/voice.mjs)).
+Models referenced in code: `openai/gpt-oss-20b` ([`backend/aws/planner.mjs`](backend/aws/planner.mjs)), `eleven_flash_v2_5` ([`backend/aws/voice.mjs`](backend/aws/voice.mjs)).
 
 Configured through `AI_KEY_PARAMETER`, `AI_MODEL_ID`, `BEDROCK_MODEL_ID`, `ELEVENLABS_KEY_PARAMETER`, `ELEVENLABS_VOICE_ID`, `VISION_MODEL_ID`, so the provider or model can change without code edits.
 
@@ -270,10 +270,11 @@ Then commit as usual, or run `node tools/whack/cli.mjs commit` to review the sug
 - add commit classifier hooks and personalized readme action (`2a560f6`, 2026-12-01)
 
 **polish** · UI/UX improvements
+- pixel-style Pond Pulse panel and type (`19dd4a1`, 2026-12-02)
 - add demo token settings to the panel (`cccc292`, 2026-12-02)
 
 **brainwave** · AI/ML implementations
 - clean repo with final extension, backend and brownie toolkit (`be91c39`, 2026-12-01)
 
-*4 of the last 26 commits (15%) follow the convention.*
+*5 of the last 27 commits (19%) follow the convention.*
 <!-- whack:end id=changelog -->
