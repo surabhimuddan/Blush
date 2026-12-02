@@ -11,6 +11,20 @@ async function readHistory(tabId) {
   return Array.isArray(stored) ? stored : [];
 }
 
+// Pond Pulse: anonymous install id (hashed on the server) and one id per ask.
+async function pulseHeaders() {
+  try {
+    let { blushInstallId } = await chrome.storage.local.get("blushInstallId");
+    if (typeof blushInstallId !== "string" || !blushInstallId) {
+      blushInstallId = crypto.randomUUID();
+      await chrome.storage.local.set({ blushInstallId });
+    }
+    return { "X-Blush-Device": blushInstallId, "X-Blush-Action": crypto.randomUUID(), "X-Blush-Action-Name": "ask" };
+  } catch {
+    return {};
+  }
+}
+
 async function readToken() {
   const session = await chrome.storage.session.get(tokenKey);
   const sessionToken = String(session[tokenKey] || "").trim();
@@ -91,6 +105,7 @@ async function answer(tabId, site, message) {
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
+        ...(await pulseHeaders()),
       },
       body: JSON.stringify({ question: backendQuestion(message), site }),
     });

@@ -21,7 +21,7 @@ const ALLOWED_CHECKS = {
 const IMAGE_DATA_URL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
-const CONTENT_TYPES = new Set(["BLUSH_GUIDE_START", "BLUSH_GUIDE_STOP", "CONTENT_READY", "PAGE_SCAN", "STEP_COMPLETED", "STEP_NOT_FOUND", "STEP_OFF_ROUTE", "TASK_COMPLETED", "TASK_STATUS", "TASK_ERROR"]);
+const CONTENT_TYPES = new Set(["BLUSH_VOICE", "BLUSH_GUIDE_START", "BLUSH_GUIDE_STOP", "CONTENT_READY", "PAGE_SCAN", "STEP_COMPLETED", "STEP_NOT_FOUND", "STEP_OFF_ROUTE", "TASK_COMPLETED", "TASK_STATUS", "TASK_ERROR"]);
 const PANEL_TYPES = new Set(["PANEL_SET_VISION", "PANEL_RESUME", "PANEL_START", "PANEL_STOP", "PANEL_REPEAT", "PANEL_SET_MUTE", "PANEL_GET_STATE", "PANEL_MIC_SETUP", "PANEL_PLAY_AUDIO", "PANEL_ASK", "PANEL_TUTORIAL", "PANEL_OPENED"]);
 
 const log = (...a) => { if (DEBUG) console.log("KoiPilot bg:", ...a); };
@@ -269,11 +269,62 @@ async function pushState(tabId) {
   return payload;
 }
 
+let lastStatusMessage = "";
 function panelStatus(status, message) {
+  lastStatusMessage = message || "";
   toPanel("PANEL_STATUS", { status, message: message || "" });
 }
 
 // ---------- backend ----------
+
+// ---------- Pond Pulse telemetry ----------
+// Each user action gets one id; every backend request it causes carries that id,
+// so one click that makes two requests counts as one action on the dashboard.
+// The install id is random and never leaves the browser raw: the server hashes it.
+const POND_PULSE = "https://47rzukjprsvm4quofxtg5bfooe0enspa.lambda-url.ap-southeast-2.on.aws";
+let installId = null;
+async function deviceId() {
+  if (installId) return installId;
+  try {
+    const { blushInstallId } = await chrome.storage.local.get("blushInstallId");
+    installId = typeof blushInstallId === "string" && blushInstallId ? blushInstallId : crypto.randomUUID();
+    if (installId !== blushInstallId) await chrome.storage.local.set({ blushInstallId: installId });
+  } catch { installId = installId || crypto.randomUUID(); }
+  return installId;
+}
+
+let startAction = null;
+const completeActions = new Map();
+function actionFor(path, body) {
+  const fresh = (name) => ({ id: crypto.randomUUID(), name });
+  if (path === "/path") return (startAction = { ...fresh("start_guide"), at: Date.now() });
+  if (path === "/next") {
+    const first = isObj(body) && Array.isArray(body.previousSteps) && body.previousSteps.length === 0;
+    if (first && startAction && Date.now() - startAction.at < 60000) return startAction;
+    return fresh("next_step");
+  }
+  if (path === "/complete") {
+    const key = isObj(body) ? body.runId : null;
+    if (key && completeActions.has(key)) return completeActions.get(key); // retries are the same action
+    const a = fresh("save_route");
+    if (key) { completeActions.set(key, a); if (completeActions.size > 20) completeActions.delete(completeActions.keys().next().value); }
+    return a;
+  }
+  if (path === "/ask") return fresh("ask");
+  if (path === "/voice") return fresh("voice");
+  return fresh("other");
+}
+
+// An action that happens entirely inside the extension (no backend request).
+async function extensionEvent(action, outcome) {
+  try {
+    await fetch(POND_PULSE + "/telemetry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Blush-Device": await deviceId() },
+      body: JSON.stringify({ actionId: crypto.randomUUID(), action, outcome }),
+    });
+  } catch { /* telemetry never interrupts Blush */ }
+}
 
 async function api(path, body) {
   const ctrl = new AbortController();
@@ -284,6 +335,12 @@ async function api(path, body) {
     let { demoToken } = await S.get("demoToken");
     if (!demoToken) ({ demoToken } = await chrome.storage.local.get("demoToken"));
     if (typeof demoToken === "string" && demoToken) headers.Authorization = `Bearer ${demoToken}`;
+    try {
+      const action = actionFor(path, body);
+      headers["X-Blush-Device"] = await deviceId();
+      headers["X-Blush-Action"] = action.id;
+      headers["X-Blush-Action-Name"] = action.name;
+    } catch { /* telemetry headers are optional */ }
     const res = await fetch(API_BASE + path, {
       method: body === undefined ? "GET" : "POST",
       headers,
@@ -419,6 +476,7 @@ async function handoff(tabId, reason) {
       m.journey.pendingTabId = null;
       m.journey.offerTabId = null;
       m.journey.handoffs = (m.journey.handoffs || 0) + 1;
+      m.journey.awaitTab = null;
       if (!m.journey.sites.includes(site)) m.journey.sites.push(site);
     });
     panelStatus("journey", `Continuing “${j.goal}” on ${site}${j.steps.length ? ` after ${j.steps.length} verified step${j.steps.length === 1 ? "" : "s"}` : ""}.`);
@@ -490,6 +548,19 @@ async function startNextGoal(tabId) {
   return true;
 }
 
+async function injectPageScripts(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!/^https?:\/\//i.test(tab.url || "")) return false;
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["page-reader.js", "verifiers.js", "overlay.js", "content.js"] });
+    await new Promise((r) => setTimeout(r, 300));
+    return true;
+  } catch (e) {
+    log("inject failed", e);
+    return false;
+  }
+}
+
 async function stopTab(tabId, notify = true, keepJourney = false) {
   await toTab(tabId, "TASK_STOP");
   await withTab(tabId, (box) => { box.st = null; }); // drops every late response for this run
@@ -523,7 +594,12 @@ async function startRun(tabId, info, runId = crypto.randomUUID(), fromJourney = 
   if (cancelled()) return { ok: false, error: "stale" };
 
   // This ends passive mode in the tab; the reply carries its start state and control scan.
-  const reply = await toTab(tabId, "TASK_START", { runId, goal: st.goal, goalKey: st.goalKey, task: st.task, site: st.site });
+  const startMsg = { runId, goal: st.goal, goalKey: st.goalKey, task: st.task, site: st.site };
+  let reply = await toTab(tabId, "TASK_START", startMsg);
+  if (!reply || !reply.ok) {
+    // After an extension reload, already-open tabs lose Blush's page script. Put it back and retry.
+    if (await injectPageScripts(tabId)) reply = await toTab(tabId, "TASK_START", startMsg);
+  }
   if (!reply || !reply.ok) {
     await withTab(tabId, (box) => { box.st = null; });
     panelStatus("unsupported_page", "KoiPilot can't run on this page.");
@@ -672,6 +748,21 @@ async function planStep(tabId, req) {
     if (typeof res.planningCalls === "number") st.planningCalls = res.planningCalls; // backend is the truth
     if (Array.isArray(res.plan) && res.plan.length && !st.plan) st.plan = res.plan.slice(0, 8).map((s) => str(s, 120)).filter(Boolean);
     const hint = str(res.hint, 160) || "I couldn't find that here.";
+    const openSite = typeof res.openSite === "string" && /^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(res.openSite) ? res.openSite.toLowerCase() : null;
+    if (openSite && res.targetId == null) {
+      st.planned = null;
+      st.pendingCheck = null;
+      st.currentHint = hint;
+      st.retry = null;
+      return { openSite, hint };
+    }
+    if (res.done === true) {
+      st.planned = null;
+      st.pendingCheck = null;
+      st.currentHint = hint;
+      st.retry = null;
+      return { done: true, hint, hadSteps: st.completedSteps.some(Boolean), runId: st.runId };
+    }
     if (res.targetId == null) {
       st.planned = null;
       st.pendingCheck = null;
@@ -703,6 +794,8 @@ async function planStep(tabId, req) {
     return { msg: { targetId: c.id, hint, check: step.check, checkArgs: step.checkArgs, isFinal, source: step.source } };
   });
   if (!out) return { ok: false, error: "stale" };
+  if (out.done) return finishAlreadyDone(tabId, out);
+  if (out.openSite) return openSiteTab(tabId, out.openSite, out.hint);
   if (out.invalid) {
     panelStatus("error", "The planner returned an unusable step. Press Repeat to try again.");
     await pushState(tabId);
@@ -711,6 +804,34 @@ async function planStep(tabId, req) {
   await toTab(tabId, "STEP_RESULT", out.msg);
   await pushState(tabId);
   return { ok: true };
+}
+
+// The goal needs another website. Blush swims up toward Chrome's tab bar and asks
+// the person to open a new tab there; the next tab they open joins the task and
+// Blush is waiting in it. Typing the address in this tab works too.
+async function openSiteTab(tabId, site, hint) {
+  const text = `${hint && !/^Opening /i.test(hint) ? hint + " " : ""}Open a new tab with the + at the top and go to ${site}. I'll be waiting for you there!`;
+  await withMeta((m) => { if (m.journey && m.journey.status === "active") m.journey.awaitTab = { site, from: tabId, at: Date.now() }; });
+  await withTab(tabId, (box) => { if (box.st) { box.st.active = false; box.st.status = "waiting_for_tab"; box.st.currentHint = text; } });
+  await toTab(tabId, "BLUSH_POINT_UP", { text });
+  panelStatus("journey_wait", text);
+  await pushState(tabId);
+  return { ok: true, waitingForTab: site };
+}
+
+// The goal is already shown on this page: say so, save any steps taken, and go on.
+async function finishAlreadyDone(tabId, out) {
+  if (out.hadSteps) { await toTab(tabId, "BLUSH_SAY", { text: out.hint, mode: "info" }); return completeRun(tabId, out.runId); }
+  await toTab(tabId, "TASK_STOP");
+  await toTab(tabId, "BLUSH_SAY", { text: out.hint, mode: "info" });
+  await withTab(tabId, (box) => { if (box.st && box.st.runId === out.runId) { box.st.active = false; box.st.status = "completed"; } });
+  await withMeta((m) => { if (m.activeTabId === tabId) m.activeTabId = null; });
+  panelStatus("completed", out.hint);
+  await pushState(tabId);
+  const q = (await readMeta()).queue;
+  if (q && q.index + 1 < q.goals.length) startNextGoal(tabId).catch(() => {});
+  else if (q) { await withMeta((m) => { m.queue = null; }); panelStatus("completed", `All ${q.goals.length} goals done.`); await pushState(tabId); }
+  return { ok: true, complete: true };
 }
 
 function reasonForMissing(semanticTarget, controls) {
@@ -798,6 +919,20 @@ async function onContent(type, p, sender) {
   const tabId = sender.tab.id;
   const url = sender.url || "";
 
+  // The pond's voice mode: one step's hint, read by ElevenLabs.
+  if (type === "BLUSH_VOICE") {
+    if (sender.frameId !== 0) return { ok: false };
+    const hint = str(p.hint, 200);
+    if (!hint) return { ok: false, error: "bad_payload" };
+    try {
+      const res = await api("/voice", { hint });
+      if (typeof res.audioBase64 !== "string" || !/^audio\//.test(String(res.mime))) throw new Error("bad audio");
+      return { ok: true, audioBase64: res.audioBase64, mime: res.mime };
+    } catch (e) {
+      return { ok: false, error: "voice_failed", reason: str(e && e.message, 100) || "unknown error" };
+    }
+  }
+
   if (type === "BLUSH_GUIDE_START" || type === "BLUSH_GUIDE_STOP") {
     if (sender.frameId !== 0 || !/^https?:\/\//i.test(url)) return { ok: false };
 
@@ -824,7 +959,8 @@ async function onContent(type, p, sender) {
 
       const site = hostOf(url);
       await beginJourney(goal, tabId, site);
-      return await startRun(tabId, { ...mapGoal(goal, site), goal, site }, launch, false, cancelled);
+      const r = await startRun(tabId, { ...mapGoal(goal, site), goal, site }, launch, false, cancelled);
+      return r && !r.ok ? { ...r, message: lastStatusMessage } : r;
     } finally {
       if (!cancelled()) launches.delete(tabId);
     }
@@ -902,6 +1038,7 @@ async function onContent(type, p, sender) {
       if (!step) return null;
       step.isFinal = !!p.isFinal;
       st.completedSteps[st.stepIndex] = step;
+      const replayed = !!st.route && !(st.planned && st.planned.stepIndex === st.stepIndex);
       // Tutorial: this instruction is done → move to the next guidable one.
       if (st.tutorial && st.planned && st.planned.stepIndex === st.stepIndex && st.planned.instructionDone) {
         const next = nextGuidable(st.tutorial, st.tutorial.index + 1);
@@ -914,12 +1051,13 @@ async function onContent(type, p, sender) {
       st.pendingCheck = null;
       st.planned = null;
       st.status = "step_done";
-      return { tutorial: st.tutorial };
+      return { tutorial: st.tutorial, replayed };
     });
     if (!out) return { ok: false, error: "stale" };
     const done = await readTab(tabId);
     const last = done && done.completedSteps[done.stepIndex - 1];
     if (last) await recordJourneyStep(done.site, last);
+    if (out.replayed) void extensionEvent("replay_step", "verified"); // a saved route step: checked locally, no AI call
     for (const text of said) await toTab(tabId, "BLUSH_SAY", { text, mode: "info" });
     if (out.tutorial) toPanel("PANEL_TUTORIAL_STEPS", { steps: out.tutorial.steps, currentStep: out.tutorial.index + 1 });
     await pushState(tabId);
@@ -1174,7 +1312,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 chrome.tabs.onCreated.addListener((tab) => {
   withMeta((m) => {
     const j = m.journey;
-    if (j && j.status === "active" && tab.openerTabId != null && (tab.openerTabId === j.tabId || (j.childTabs || []).includes(tab.openerTabId))) {
+    const asked = j && j.status === "active" && j.awaitTab && Date.now() - j.awaitTab.at < 10 * 60 * 1000;
+    if (asked || (j && j.status === "active" && tab.openerTabId != null && (tab.openerTabId === j.tabId || (j.childTabs || []).includes(tab.openerTabId)))) {
       (j.childTabs ||= []).push(tab.id);
     }
   });

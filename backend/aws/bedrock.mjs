@@ -3,7 +3,7 @@
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 
 const API_URL = "https://api.groq.com/openai/v1/chat/completions";
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 8_000;
 
 const ssm = new SSMClient({ region: process.env.AWS_REGION || "ap-south-1" });
 let keyRead = null;
@@ -42,7 +42,7 @@ export function modelConfigured() {
 // The vision model reads the marked screenshot; the text model is the fallback.
 export const VISION_MODEL = () => process.env.VISION_MODEL_ID || "meta-llama/llama-4-scout-17b-16e-instruct";
 
-export async function askModel({ system, user, json = false, image = null, model: modelOverride = null }) {
+export async function askModel({ system, user, json = false, image = null, model: modelOverride = null, effort = "low" }) {
   const model = modelOverride || process.env.AI_MODEL_ID;
   if (!model) throw createError("AI_MODEL_ID is not set", 503);
   const key = await apiKey();
@@ -59,7 +59,7 @@ export async function askModel({ system, user, json = false, image = null, model
         model,
         ...(json ? { response_format: { type: "json_object" } } : {}),
         // gpt-oss models think before answering; "low" keeps each step fast.
-        ...(/gpt-oss/.test(model) ? { reasoning_effort: "low" } : {}),
+        ...(/gpt-oss/.test(model) ? { reasoning_effort: effort } : {}),
         temperature: 0,
         messages: [
           { role: "system", content: system },

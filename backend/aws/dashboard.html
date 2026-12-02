@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pond Pulse · Blush extension activity</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&display=swap">
+<style>
+  /* Pixel look, same materials as Blush's pond controls: cream paper, plum ink,
+     square corners, hard offset shadows. Colours from pond-art.js. */
+  :root {
+    --ink: #302039; --line: #382741; --muted: #6b5878; --sub: #236a63;
+    --paper: #fff5df; --paper2: #fffaf0; --sand: #f2dcb4; --rule: #e2c9a0;
+    --jade: #238f82; --deep: #176d69; --mint: #a6f4ce; --foam: #5ac4a2;
+    --night: #10262a; --coral: #e9775f; --lotus: #f497b9; --lantern: #ffdc8a;
+    --px: "Pixelify Sans", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--night); }
+  body { color: var(--ink); font: 16px/1.35 var(--px); -webkit-font-smoothing: none; }
+  .num { font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 3px dashed var(--jade); outline-offset: 3px; }
+  svg.ic { width: 18px; height: 18px; flex: none; shape-rendering: crispEdges; fill: currentColor; }
+
+  #pond { position: fixed; inset: 0; width: 100vw; height: 100vh; image-rendering: pixelated; z-index: 0; }
+  #life { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+  #splash { position: fixed; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+  #rings { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 3; pointer-events: none; image-rendering: pixelated; }
+  .koi { position: absolute; left: 0; top: 0; width: 99px; height: 66px; background-repeat: no-repeat; background-size: 1584px 66px;
+    image-rendering: pixelated; animation: tail .75s steps(16) infinite; will-change: transform; }
+  @keyframes tail { to { background-position: -1584px 0; } }
+  .tag { position: absolute; transform: translate(-50%, -100%); background: var(--paper); color: var(--ink); border: 2px solid var(--line);
+    box-shadow: 3px 3px 0 var(--line); padding: 2px 8px; font-size: 14px; white-space: nowrap; animation: fade 4.6s steps(6) forwards; }
+  .tag b.ok { color: var(--deep); } .tag b.bad { color: #b9472f; }
+  @keyframes fade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+
+  /* One panel: cream paper, thick plum outline, hard shadow. */
+  .panel { position: relative; z-index: 2; width: min(80vw, 1320px); margin: 9vh auto 22vh; background: var(--paper);
+    border: 4px solid var(--line); box-shadow: 8px 8px 0 var(--line), 8px 8px 0 4px rgba(0,0,0,.25); }
+  .panel::before, .panel::after { content: ""; position: absolute; width: 8px; height: 8px; background: var(--night); }
+  .panel::before { left: -4px; top: -4px; } .panel::after { right: -4px; top: -4px; }
+  header { display: flex; align-items: center; gap: 16px; padding: 18px 32px 14px; border-bottom: 4px solid var(--line); background:
+    repeating-linear-gradient(90deg, transparent 0 14px, rgba(48,32,57,.04) 14px 16px); }
+  .mark { width: 72px; height: 48px; background-repeat: no-repeat; background-size: 1152px 48px; image-rendering: pixelated; flex: none; }
+  h1 { margin: 0; font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: 1px; text-shadow: 3px 3px 0 var(--sand); }
+  .sub { color: var(--sub); font-size: 18px; margin-top: 4px; }
+  .right { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .seg { display: inline-flex; gap: 6px; }
+  .seg button { font: inherit; font-size: 17px; color: var(--ink); background: var(--paper2); border: 2px solid var(--line); box-shadow: 3px 3px 0 var(--line);
+    padding: 5px 16px; cursor: pointer; }
+  .seg button:hover { background: var(--sand); }
+  .seg button[aria-pressed="true"] { background: var(--jade); color: var(--paper); transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--line); }
+  .live { font-size: 14px; color: var(--sub); display: flex; align-items: center; gap: 7px; }
+  .live i { width: 9px; height: 9px; background: var(--foam); border: 2px solid var(--line); display: inline-block; animation: blink 1.2s steps(2) infinite; }
+  .live.lost { color: #9a5a2c; } .live.lost i { background: var(--lantern); animation: none; }
+  @keyframes blink { 50% { background: var(--deep); } }
+
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 4px solid var(--line); }
+  .metric { padding: 14px 32px 14px; min-width: 0; }
+  .metric + .metric { border-left: 2px dashed var(--rule); }
+  .mlabel { display: flex; align-items: center; gap: 8px; font-size: 16px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .mvalue { font-size: clamp(24px, 2.35vw, 42px); overflow: hidden; text-overflow: clip; font-weight: 600; line-height: 1.1; margin-top: 6px; white-space: nowrap; }
+  .msub { color: var(--sub); font-size: 16px; }
+
+  .main { display: grid; grid-template-columns: minmax(0, 7fr) minmax(270px, 3fr); }
+  .chart { padding: 18px 24px 20px 32px; min-width: 0; }
+  .chart-head { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+  h2 { margin: 0; font-size: 26px; font-weight: 700; }
+  .legend { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--sub); }
+  .legend .bar { width: 186px; height: 14px; }
+  .legend .scale { font-size: 14px; color: var(--muted); }
+  .plotwrap { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; }
+  .labels { display: grid; text-align: right; font-size: 17px; color: var(--ink); }
+  .labels span { display: flex; align-items: center; justify-content: flex-end; white-space: nowrap; }
+  .plot { position: relative; height: 290px; cursor: crosshair; outline-offset: 3px; }
+  .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .axis { position: relative; height: 24px; margin-top: 9px; font-size: 16px; color: var(--muted); }
+  .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .tip { position: absolute; z-index: 3; pointer-events: none; background: var(--paper); color: var(--ink); border: 2px solid var(--line);
+    box-shadow: 3px 3px 0 var(--line); padding: 3px 8px; font-size: 14px; white-space: nowrap; display: none; }
+
+  .pinned { border-left: 4px solid var(--line); padding: 18px 20px 20px; min-width: 0; background:
+    repeating-linear-gradient(0deg, transparent 0 22px, rgba(48,32,57,.035) 22px 24px); }
+  .pick { font-size: 19px; margin: 4px 0 14px; color: var(--sub); }
+  .boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .box { border: 2px solid var(--line); box-shadow: 3px 3px 0 var(--line); padding: 9px 12px 9px; background: var(--paper2); min-width: 0; }
+  .box.wide { grid-column: 1 / -1; }
+  .blabel { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .bvalue { font-size: clamp(18px, 1.5vw, 26px); font-weight: 600; line-height: 1.15; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bvalue.small { font-size: 20px; white-space: normal; }
+  .note { font-size: 14px; color: var(--sub); margin-top: 4px; }
+  .waiting { color: var(--sub); font-size: 18px; padding: 16px 2px; }
+  .readonly { margin: 16px 2px 0; font-size: 13px; color: var(--muted); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  @media (max-width: 1180px) {
+    .panel { width: min(94vw, 1320px); }
+    header { padding: 16px 20px 12px; }
+    .metric { padding: 12px 20px; }
+  }
+  @media (max-width: 960px) {
+    .main { grid-template-columns: 1fr; }
+    .pinned { border-left: 0; border-top: 4px solid var(--line); }
+    .boxes { grid-template-columns: repeat(4, 1fr); }
+    .box.wide { grid-column: auto / span 4; }
+  }
+  @media (max-width: 760px) {
+    h1 { font-size: 32px; } .sub { font-size: 16px; } .mark { display: none; }
+    header { flex-wrap: wrap; }
+    .right { margin-left: 0; align-items: flex-start; width: 100%; }
+    .metrics { grid-template-columns: 1fr 1fr; }
+    .metric:nth-child(3) { border-left: 0; }
+    .metric:nth-child(n+3) { border-top: 2px dashed var(--rule); }
+    .chart { padding: 14px 14px 18px; }
+    .chart-head { flex-wrap: wrap; } .legend { margin-left: 0; }
+    .labels { font-size: 14px; } .axis { font-size: 14px; }
+    .plot { height: 240px; }
+    .boxes { grid-template-columns: 1fr 1fr; } .box.wide { grid-column: 1 / -1; }
+  }
+  @media (prefers-reduced-motion: reduce) { .koi, .live i { animation: none; } .tag { animation: none; } }
+</style>
+</head>
+<body>
+<canvas id="pond" aria-hidden="true"></canvas>
+<div id="life" aria-hidden="true"></div>
+<div id="splash" aria-hidden="true"></div>
+
+<main class="panel">
+  <header>
+    <div class="mark" id="mark" role="img" aria-label="Blush the koi"></div>
+    <div>
+      <h1>Pond Pulse</h1>
+      <div class="sub">Blush extension activity</div>
+    </div>
+    <div class="right">
+      <div class="seg" role="group" aria-label="Heatmap mode">
+        <button type="button" data-mode="volume" aria-pressed="true">Volume</button>
+        <button type="button" data-mode="errors" aria-pressed="false">Errors</button>
+        <button type="button" data-mode="latency" aria-pressed="false">Latency</button>
+      </div>
+      <div class="live" id="live" role="status"><i></i><span id="liveText">Connecting…</span></div>
+    </div>
+  </header>
+
+  <section class="metrics" aria-label="Live metrics">
+    <div class="metric">
+      <div class="mlabel"><svg class="ic" viewBox="0 0 12 12"><path fill-rule="evenodd" d="M3 1h6v1h2v2H9v1H3V4H1V2h2z M1 6h2v1h6V6h2v2H9v1H3V8H1z M1 9h2v1h6V9h2v2H9v1H3v-1H1z"/></svg>Requests / min</div>
+      <div class="mvalue num" id="rpm">–</div>
+    </div>
+    <div class="metric">
+      <div class="mlabel"><svg class="ic" viewBox="0 0 12 12"><path fill-rule="evenodd" d="M5 0h2v2h1v2h1v2h1v2h1v3H1V8h1V6h1V4h1V2h1z M5 4v3h2V4z M5 8v2h2V8z"/></svg>Errors · 5 min</div>
+      <div class="mvalue num" id="err">–</div>
+    </div>
+    <div class="metric">
+      <div class="mlabel"><svg class="ic" viewBox="0 0 12 12"><path d="M6 0h4v1H9v2H8v2h3v1h-1v1H9v1H8v1H7v1H6v1H5v1H4v-1h1V9h1V7H2V6h1V4h1V2h1V1h1z"/></svg>Avg response</div>
+      <div class="mvalue num" id="avg">–</div>
+      <div class="msub num" id="p95">&nbsp;</div>
+    </div>
+    <div class="metric">
+      <div class="mlabel"><svg class="ic" viewBox="0 0 12 12"><path fill-rule="evenodd" d="M0 1h12v8H0z M2 3v4h8V3z M5 9h2v1h2v2H3v-2h2z"/></svg>Active devices</div>
+      <div class="mvalue num" id="dev">–</div>
+    </div>
+  </section>
+
+  <div class="main">
+    <section class="chart" aria-labelledby="chart-title">
+      <div class="chart-head">
+        <h2 id="chart-title">Traffic heatmap</h2>
+        <div class="legend"><span>Low</span><canvas class="bar" id="bar" width="186" height="14"></canvas><span>High</span><span class="scale num" id="scale"></span></div>
+      </div>
+      <div class="plotwrap">
+        <div class="labels" id="labels"></div>
+        <div>
+          <div class="plot" id="plot" tabindex="0" role="application" aria-label="Traffic heatmap. Use arrow keys to move, Enter to pin.">
+            <canvas id="field"></canvas>
+            <canvas id="over"></canvas>
+            <div class="tip num" id="tip"></div>
+          </div>
+          <div class="axis num" id="axis"></div>
+        </div>
+      </div>
+      <div class="sr" aria-live="polite" id="announce"></div>
+    </section>
+
+    <aside class="pinned" aria-labelledby="pin-title">
+      <h2 id="pin-title">Pinned activity</h2>
+      <div id="pinBody"><div class="waiting">Waiting for Blush activity</div></div>
+      <p class="readonly">Read-only · refreshes every 3 s · opening this page adds no traffic. No questions, URLs or raw ids are shown.</p>
+    </aside>
+  </div>
+</main>
+
+<script>
+(() => {
+  const KOI = "__KOI_SHEET__";
+  document.getElementById("mark").style.backgroundImage = `url(${KOI})`;
+  const $ = (id) => document.getElementById(id);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const pad = (n) => String(n).padStart(2, "0");
+  const hhmm = (t) => { const d = new Date(t); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+  const fmtMs = (ms) => ms == null ? "–" : Math.round(ms).toLocaleString() + " ms";
+
+  // ---------- the pond: Blush's palette, drawn in chunky pixels ----------
+  const P = 5; // CSS pixels per art pixel
+  function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  let pondFrame = 0;
+  function drawPond() {
+    const cv = $("pond"), W = Math.ceil(innerWidth / P), H = Math.ceil(innerHeight / P);
+    cv.width = W; cv.height = H;
+    const g = cv.getContext("2d"), r = rng(7);
+    const px = (c, x, y, w = 1, h = 1) => { g.fillStyle = c; g.fillRect(x | 0, y | 0, w, h); };
+    px("#10262a", 0, 0, W, H);
+    // Darker and lighter water patches, stepped like the pond's reflections.
+    for (let i = 0; i < W * H / 260; i++) {
+      const x = r() * W, y = r() * H, w = 4 + r() * 14, h = 2 + r() * 5, c = r() < .55 ? "#0c1f23" : "#14343a";
+      for (let k = 0; k < h; k++) px(c, x + (k % 2), y + k, w - (k === 0 || k === h - 1 ? 2 : 0), 1);
+    }
+    // Caustic lines: thin wandering strands across the water.
+    for (let i = 0; i < W * H / 900; i++) {
+      let x = r() * W, y = r() * H; const c = r() < .5 ? "#1c4a4d" : "#183f43";
+      for (let s = 0; s < 40 + r() * 60; s++) { px(c, x, y); if (r() < .6) x += r() < .5 ? 1 : -1; else y += r() < .5 ? 1 : -1; }
+    }
+    // Stepped reflections in jade and mint.
+    for (let i = 0; i < W * H / 170; i++) {
+      const x = r() * W, y = r() * H, w = 2 + r() * 6;
+      px((pondFrame + i) % 5 === 0 ? "#2f8f80" : r() < .7 ? "#1d5a55" : "#24706a", x, y, w, 1);
+    }
+    // Lily pads, lotus blooms and tiny flowers, kept near the edges so the centre stays calm.
+    const edge = () => {
+      const side = r();
+      if (side < .3) return [r() * W * .14, r() * H];
+      if (side < .6) return [W - r() * W * .14, r() * H];
+      if (side < .8) return [r() * W, r() * H * .12];
+      return [r() * W, H - r() * H * .14];
+    };
+    function pad_(cx, cy, rad, bloom) {
+      const notch = r() * Math.PI * 2;
+      for (let y = -rad; y <= rad; y++) for (let x = -rad; x <= rad; x++) {
+        const d = Math.hypot(x, y); if (d > rad + .3) continue;
+        const a = Math.atan2(y, x), inNotch = Math.abs(((a - notch + Math.PI * 3) % (Math.PI * 2)) - Math.PI) < .32 && d > 1;
+        if (inNotch) continue;
+        px(d > rad - .9 ? "#275143" : (x + y) % 4 === 0 ? "#729d4a" : y < -rad / 3 ? "#5a8b4c" : "#3f7a55", cx + x, cy + y);
+      }
+      px("#a6bf59", cx - rad / 2, cy - rad / 2, Math.max(1, rad / 2), 1);
+      if (bloom) lotus(cx + (r() - .5) * rad, cy - rad / 3);
+    }
+    function lotus(cx, cy) {
+      const petals = [[0, -4], [-2, -3], [2, -3], [-3, -1], [3, -1], [-2, 0], [2, 0], [0, -1]];
+      for (const [x, y] of petals) { px("#c85f8d", cx + x - 1, cy + y, 3, 2); }
+      for (const [x, y] of [[0, -3], [-1, -2], [1, -2], [0, -1]]) px("#f497b9", cx + x, cy + y, 1, 1);
+      px("#fff0d9", cx, cy - 4, 1, 2); px("#fff0d9", cx - 2, cy - 2, 1, 1); px("#fff0d9", cx + 2, cy - 2, 1, 1);
+      px("#ffdc8a", cx, cy - 1, 1, 1);
+    }
+    function flower(cx, cy) { px("#fff1d5", cx - 1, cy, 3, 1); px("#fff1d5", cx, cy - 1, 1, 3); px("#ffdc8a", cx, cy, 1, 1); }
+    const clusters = Math.max(6, Math.round((W + H) / 38));
+    for (let i = 0; i < clusters; i++) {
+      const [cx, cy] = edge();
+      const n = 2 + Math.floor(r() * 4);
+      for (let k = 0; k < n; k++) pad_(cx + (r() - .5) * 18, cy + (r() - .5) * 12, 3 + Math.floor(r() * 4), r() < .28);
+      if (r() < .7) flower(cx + (r() - .5) * 20, cy + (r() - .5) * 14);
+    }
+  }
+  drawPond();
+  addEventListener("resize", () => { drawPond(); layoutPlot(); });
+  if (!reduced.matches) setInterval(() => { pondFrame++; drawPond(); }, 1400);
+
+  // ---------- koi, one per active installation, in the open water ----------
+  const life = $("life"), koi = new Map(), MAX_KOI = 8;
+  function waterZone() {
+    const p = document.querySelector(".panel").getBoundingClientRect();
+    const below = innerHeight - p.bottom;
+    if (below > 90) return { x0: p.left - 40, x1: p.right - 60, y0: p.bottom + 10, y1: Math.max(p.bottom + 30, innerHeight - 70) };
+    // Not much water below the panel: use the left or right margin instead.
+    const right = innerWidth - p.right > p.left;
+    return right ? { x0: p.right + 10, x1: innerWidth - 100, y0: 80, y1: innerHeight - 90 } : { x0: 10, x1: Math.max(20, p.left - 110), y0: 80, y1: innerHeight - 90 };
+  }
+  function target(k) { const z = waterZone(); k.tx = z.x0 + Math.random() * Math.max(10, z.x1 - z.x0); k.ty = z.y0 + Math.random() * Math.max(10, z.y1 - z.y0); }
+  function addKoi(id) {
+    const el = document.createElement("div"); el.className = "koi"; el.style.backgroundImage = `url(${KOI})`; el.style.animationDelay = `-${Math.random().toFixed(2)}s`;
+    life.append(el); const k = { el, x: 0, y: 0, face: 1, speed: 26 + Math.random() * 16 }; target(k); k.x = k.tx; k.y = k.ty; target(k); koi.set(id, k);
+  }
+  let last = performance.now();
+  (function swim(now) {
+    const dt = Math.min(.1, (now - last) / 1000); last = now;
+    for (const k of koi.values()) {
+      if (!reduced.matches) {
+        const dx = k.tx - k.x, dy = k.ty - k.y, d = Math.hypot(dx, dy);
+        if (d < 6) target(k); else { const s = Math.min(d, k.speed * dt); k.x += dx / d * s; k.y += dy / d * s * .6; if (Math.abs(dx) > 4) k.face = dx < 0 ? -1 : 1; }
+      }
+      k.el.style.transform = `translate(${k.x}px, ${k.y}px) scaleX(${k.face})`;
+    }
+    requestAnimationFrame(swim);
+  })(last);
+  function syncKoi(ids) {
+    const want = ids.slice(0, MAX_KOI);
+    for (const [id, k] of koi) if (!want.includes(id)) { k.el.remove(); koi.delete(id); }
+    for (const id of want) if (!koi.has(id)) addKoi(id);
+  }
+
+  // ---------- ripples: one per newly completed request ----------
+  const seen = new Set(); let primed = false; let lastSpot = null;
+  function ripple(req, label) {
+    const z = waterZone(); let x, y, tries = 0;
+    do { x = z.x0 + 60 + Math.random() * Math.max(10, z.x1 - z.x0 - 60); y = z.y0 + 40 + Math.random() * Math.max(10, z.y1 - z.y0 - 20); tries++; }
+    while (lastSpot && Math.hypot(x - lastSpot.x, y - lastSpot.y) < 170 && tries < 8);
+    y = Math.min(y, innerHeight - 50); x = Math.min(Math.max(x, 50), innerWidth - 50);
+    lastSpot = { x, y };
+    const ok = req.status < 400;
+    const rp = document.createElement("div"); rp.className = "ripple" + (ok ? "" : " fail"); rp.style.left = x + "px"; rp.style.top = y + "px";
+    rp.innerHTML = '<span class="ring"></span><span class="ring"></span><span class="ring"></span>' + (ok ? "" : '<span class="cross">×</span>');
+    const tag = document.createElement("div"); tag.className = "tag num"; tag.style.left = x + "px"; tag.style.top = (y - 34) + "px";
+    tag.innerHTML = `${label} · ${fmtMs(req.ms)} ` + (ok ? '<b class="ok">✓</b>' : `<b class="bad">× ${req.status}</b>`);
+    $("splash").append(rp, tag);
+    const half = tag.offsetWidth / 2 + 8; // keep the label fully on screen
+    tag.style.left = Math.min(Math.max(x, half), innerWidth - half) + "px";
+    setTimeout(() => { rp.remove(); tag.remove(); }, 4700);
+    $("announce").textContent = `${label}, ${fmtMs(req.ms)}, ${ok ? "succeeded" : "failed with status " + req.status}`;
+  }
+
+  // ---------- heatmap: measured action × minute values rendered as one smooth field ----------
+  // Pond scale: still night water → jade → mint → white water.
+  const STOPS = [[0, [17, 50, 56]], [.22, [19, 88, 88]], [.45, [32, 134, 124]], [.66, [70, 188, 156]], [.84, [150, 236, 200]], [1, [238, 255, 247]]];
+  function color(t) {
+    t = Math.max(0, Math.min(1, t));
+    for (let i = 1; i < STOPS.length; i++) if (t <= STOPS[i][0]) {
+      const [a, ca] = STOPS[i - 1], [b, cb] = STOPS[i], f = (t - a) / (b - a);
+      return ca.map((v, j) => Math.round(v + (cb[j] - v) * f));
+    }
+    return STOPS[STOPS.length - 1][1];
+  }
+  (() => { const g = $("bar").getContext("2d"); for (let x = 0; x < 186; x++) { const [r, gg, b] = color(x / 185); g.fillStyle = `rgb(${r},${gg},${b})`; g.fillRect(x, 0, 1, 14); } })();
+
+  // Stable scales: a hotspot keeps its brightness between refreshes.
+  const MODES = {
+    volume: { max: 8, value: (c) => c.requests, scale: "0 – 8+ requests / min", unit: (v) => `${v} request${v === 1 ? "" : "s"}` },
+    errors: { max: 4, value: (c) => c.failed, scale: "0 – 4+ failed requests / min", unit: (v) => `${v} failed` },
+    latency: { max: 6000, value: (c) => c.samples ? c.avgMs : null, scale: "0 – 6,000+ ms average", unit: (v) => v == null ? "No samples" : fmtMs(v) },
+  };
+  let mode = "volume", data = null, cursor = null, pin = null, pinSnap = null, hover = null;
+
+  function dims() { const p = $("plot"); return { w: p.clientWidth, h: p.clientHeight }; }
+  function layoutPlot() {
+    if (!data) return;
+    const { w, h } = dims(), dpr = Math.min(2, devicePixelRatio || 1);
+    for (const id of ["field", "over"]) { const c = $(id); c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    $("labels").style.gridTemplateRows = `repeat(${data.heatmap.length}, 1fr)`;
+    $("labels").style.height = h + "px";
+    renderField(); renderOver();
+    const cols = data.minutes.length, axis = $("axis");
+    axis.innerHTML = [0, 5, 10, cols - 1].filter((i, k, a) => a.indexOf(i) === k && i < cols)
+      .map((i) => `<span style="left:${((i + .5) / cols) * 100}%">${hhmm(data.minutes[i])}</span>`).join("");
+  }
+  function renderField() {
+    const c = $("field"), g = c.getContext("2d"), W = c.width, H = c.height;
+    const rows = data.heatmap.length, cols = data.minutes.length, m = MODES[mode];
+    // Square-root scale so the first request is already visible; still fixed per mode.
+    const vals = data.heatmap.map((row) => row.cells.map((cell) => { const v = m.value(cell); return v == null || v <= 0 ? 0 : Math.sqrt(Math.min(1, v / m.max)); }));
+    // Compute the field at a modest resolution, then let the browser smooth it up.
+    const fw = Math.max(60, Math.round(W / 4)), fh = Math.max(24, Math.round(H / 4));
+    const off = document.createElement("canvas"); off.width = fw; off.height = fh;
+    const og = off.getContext("2d"), img = og.createImageData(fw, fh);
+    const sx = .62, sy = .56; // spread, in cells
+    for (let py = 0; py < fh; py++) {
+      const cy = (py + .5) / fh * rows - .5;
+      for (let pxl = 0; pxl < fw; pxl++) {
+        const cx = (pxl + .5) / fw * cols - .5;
+        let v = 0;
+        for (let r = Math.max(0, Math.floor(cy) - 2); r <= Math.min(rows - 1, Math.ceil(cy) + 2); r++) {
+          const dy = (cy - r) / sy;
+          for (let k = Math.max(0, Math.floor(cx) - 2); k <= Math.min(cols - 1, Math.ceil(cx) + 2); k++) {
+            const t = vals[r][k]; if (!t) continue;
+            const dx = (cx - k) / sx; v += t * Math.exp(-(dx * dx + dy * dy) / 2);
+          }
+        }
+        const [R, G, B] = color(Math.min(1, v)), i = (py * fw + pxl) * 4;
+        img.data[i] = R; img.data[i + 1] = G; img.data[i + 2] = B; img.data[i + 3] = 255;
+      }
+    }
+    og.putImageData(img, 0, 0);
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+    g.drawImage(off, 0, 0, W, H);
+    // Latency: cells with no timing samples get a faint stipple, so "no data" never looks like "0 ms".
+    if (mode === "latency") {
+      g.fillStyle = "rgba(166, 244, 206, .16)";
+      const cw = W / cols, ch = H / rows, step = Math.max(6, Math.round(cw / 5));
+      data.heatmap.forEach((row, r) => row.cells.forEach((cell, k) => {
+        if (cell.samples) return;
+        for (let y = r * ch + step / 2; y < (r + 1) * ch; y += step) for (let x = k * cw + step / 2; x < (k + 1) * cw; x += step) g.fillRect(x, y, 2, 2);
+      }));
+    }
+  }
+  function cellAt(r, k) { return data && data.heatmap[r] && data.heatmap[r].cells[k] ? { row: data.heatmap[r], cell: data.heatmap[r].cells[k] } : null; }
+  function renderOver() {
+    const c = $("over"), g = c.getContext("2d"), W = c.width, H = c.height;
+    g.clearRect(0, 0, W, H);
+    if (!data) return;
+    const rows = data.heatmap.length, cols = data.minutes.length, dpr = W / dims().w;
+    const pinIdx = pin ? { r: data.heatmap.findIndex((x) => x.key === pin.key), k: data.minutes.indexOf(pin.minute) } : null;
+    const draw = (pos, strong) => {
+      const x = (pos.k + .5) / cols * W, y = (pos.r + .5) / rows * H;
+      g.strokeStyle = strong ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.7)"; g.lineWidth = 1.2 * dpr;
+      g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.moveTo(x, 0); g.lineTo(x, H); g.stroke();
+      g.beginPath(); g.arc(x, y, 8 * dpr, 0, Math.PI * 2); g.lineWidth = 2 * dpr; g.stroke();
+    };
+    const active = hover || cursor;
+    if (active) draw(active, true);
+    if (pinIdx && pinIdx.r >= 0 && pinIdx.k >= 0 && (!active || active.r !== pinIdx.r || active.k !== pinIdx.k)) draw(pinIdx, !active);
+  }
+  function tipFor(pos, clientX, clientY) {
+    const hit = cellAt(pos.r, pos.k), tip = $("tip");
+    if (!hit) { tip.style.display = "none"; return; }
+    const m = MODES[mode], v = m.value(hit.cell);
+    tip.textContent = `${hit.row.label} · ${hhmm(hit.cell.minute)} · ${m.unit(v)}`;
+    tip.style.display = "block";
+    const { w } = dims(), cols = data.minutes.length, rows = data.heatmap.length;
+    const x = (pos.k + .5) / cols * w, y = (pos.r + .5) / rows * dims().h;
+    tip.style.left = Math.min(Math.max(4, x + 14), w - tip.offsetWidth - 4) + "px";
+    tip.style.top = Math.max(4, y - 38) + "px";
+  }
+  function posFromEvent(e) {
+    const r = $("plot").getBoundingClientRect(), rows = data.heatmap.length, cols = data.minutes.length;
+    return { r: Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - r.top) / r.height * rows))), k: Math.min(cols - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * cols))) };
+  }
+  $("plot").addEventListener("pointermove", (e) => { if (!data) return; hover = posFromEvent(e); renderOver(); tipFor(hover); });
+  $("plot").addEventListener("pointerleave", () => { hover = null; renderOver(); $("tip").style.display = "none"; });
+  $("plot").addEventListener("click", (e) => { if (!data) return; const p = posFromEvent(e); cursor = p; setPin(p); });
+  $("plot").addEventListener("keydown", (e) => {
+    if (!data) return;
+    const rows = data.heatmap.length, cols = data.minutes.length;
+    cursor = cursor || (pin ? { r: Math.max(0, data.heatmap.findIndex((x) => x.key === pin.key)), k: Math.max(0, data.minutes.indexOf(pin.minute)) } : { r: 0, k: cols - 1 });
+    const mv = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
+    if (mv) { e.preventDefault(); cursor = { r: Math.min(rows - 1, Math.max(0, cursor.r + mv[0])), k: Math.min(cols - 1, Math.max(0, cursor.k + mv[1])) }; renderOver(); tipFor(cursor); }
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setPin(cursor); }
+  });
+  $("plot").addEventListener("blur", () => { cursor = null; renderOver(); $("tip").style.display = "none"; });
+
+  function setPin(pos) {
+    const hit = cellAt(pos.r, pos.k); if (!hit) return;
+    pin = { key: hit.row.key, minute: hit.cell.minute, auto: false };
+    renderOver(); renderPinned();
+    $("announce").textContent = `Pinned ${hit.row.label} at ${hhmm(hit.cell.minute)}`;
+  }
+
+  const ICON = {
+    req: '<svg class="ic" viewBox="0 0 12 12"><path fill-rule="evenodd" d="M3 1h6v1h2v2H9v1H3V4H1V2h2z M1 6h2v1h6V6h2v2H9v1H3V8H1z M1 9h2v1h6V9h2v2H9v1H3v-1H1z"/></svg>',
+    err: '<svg class="ic" viewBox="0 0 12 12"><path fill-rule="evenodd" d="M5 0h2v2h1v2h1v2h1v2h1v3H1V8h1V6h1V4h1V2h1z M5 4v3h2V4z M5 8v2h2V8z"/></svg>',
+    avg: '<svg class="ic" viewBox="0 0 12 12"><path d="M6 0h4v1H9v2H8v2h3v1h-1v1H9v1H8v1H7v1H6v1H5v1H4v-1h1V9h1V7H2V6h1V4h1V2h1V1h1z"/></svg>',
+    dev: '<svg class="ic" viewBox="0 0 12 12"><path fill-rule="evenodd" d="M0 1h12v8H0z M2 3v4h8V3z M5 9h2v1h2v2H3v-2h2z"/></svg>',
+    ok: '<svg class="ic" viewBox="0 0 12 12"><path fill-rule="evenodd" d="M3 0h6v1h1v1h1v1h1v6h-1v1h-1v1H9v1H3v-1H2v-1H1V9H0V3h1V2h1V1h1z M3 2v1H2v6h1v1h6V9h1V3H9V2z M8 4h1v2H8v1H7v1H6v1H5V8H4V7H3V6h2v1h1V6h1V5h1z"/></svg>'
+  };
+  function renderPinned() {
+    const body = $("pinBody");
+    if (!data || data.empty || !pin) { body.innerHTML = '<div class="waiting">Waiting for Blush activity</div>'; return; }
+    const r = data.heatmap.findIndex((x) => x.key === pin.key), k = data.minutes.indexOf(pin.minute);
+    const live = r >= 0 && k >= 0 ? { row: data.heatmap[r], cell: data.heatmap[r].cells[k] } : null;
+    if (live) pinSnap = live; // keeps the pinned minute readable after it leaves the 15-minute window
+    const hit = live || pinSnap;
+    if (!hit) { body.innerHTML = '<div class="waiting">Waiting for Blush activity</div>'; return; }
+    const c = hit.cell;
+    const success = c.requests ? Math.round(((c.requests - c.failed) / c.requests) * 100) + "%" : "–";
+    const endpoints = c.endpoints.length ? c.endpoints.map((e) => e.replace(" ", "&nbsp;&nbsp;")).join("<br>") : "No backend request";
+    body.innerHTML = `<div class="pick num">${hit.row.label} · ${hhmm(c.minute)}${live ? "" : " <span class='note'>(older than 15 min)</span>"}</div>
+      <div class="boxes">
+        <div class="box"><div class="blabel">${ICON.req}Requests</div><div class="bvalue num">${c.requests}</div></div>
+        <div class="box"><div class="blabel">${ICON.err}Errors</div><div class="bvalue num">${c.failed}</div></div>
+        <div class="box"><div class="blabel">${ICON.avg}Avg</div><div class="bvalue num">${c.samples ? fmtMs(c.avgMs) : '<span style="font-size:18px">No samples</span>'}</div></div>
+        <div class="box"><div class="blabel">${ICON.ok}Success</div><div class="bvalue num">${success}</div></div>
+        <div class="box wide"><div class="blabel">Endpoint</div><div class="bvalue ${c.endpoints.length > 1 || !c.endpoints.length ? "small" : ""} num">${endpoints}</div>
+          ${c.local ? `<div class="note">+ ${c.local} step${c.local === 1 ? "" : "s"} replayed inside the extension (no backend request)</div>` : ""}</div>
+      </div>`;
+  }
+
+  function autoPin() {
+    if (pin && !pin.auto) return;
+    let best = null;
+    data.heatmap.forEach((row) => row.cells.forEach((cell) => {
+      if ((cell.requests || cell.local) && (!best || cell.minute > best.minute || (cell.minute === best.minute && cell.requests > best.requests))) best = { key: row.key, minute: cell.minute, requests: cell.requests };
+    }));
+    pin = best ? { key: best.key, minute: best.minute, auto: true } : null;
+  }
+
+  for (const b of document.querySelectorAll(".seg button")) b.addEventListener("click", () => {
+    mode = b.dataset.mode;
+    for (const o of document.querySelectorAll(".seg button")) o.setAttribute("aria-pressed", String(o === b));
+    $("scale").textContent = MODES[mode].scale;
+    if (data) { renderField(); renderOver(); }
+  });
+  $("scale").textContent = MODES[mode].scale;
+
+  // ---------- metrics ----------
+  function renderMetrics() {
+    $("rpm").textContent = data.rpm;
+    const e = data.errors;
+    $("err").textContent = `${e.failed}/${e.total} · ${e.total ? (e.rate * 100).toFixed(1) : "0.0"}%`;
+    $("avg").textContent = data.latency.samples ? fmtMs(data.latency.avgMs) : "– ms";
+    $("p95").textContent = data.latency.samples ? `P95 ${fmtMs(data.latency.p95Ms)} · ${data.latency.samples} sample${data.latency.samples === 1 ? "" : "s"}` : "no completed requests";
+    $("dev").textContent = data.devices.count;
+  }
+
+  // ---------- polling ----------
+  let lastOk = 0;
+  async function tick() {
+    try {
+      const res = await fetch("metrics", { cache: "no-store" });
+      if (!res.ok) throw new Error(String(res.status));
+      const next = await res.json();
+      const fresh = next.requests.filter((r) => !seen.has(r.id)).sort((a, b) => a.t - b.t);
+      for (const r of next.requests) seen.add(r.id);
+      const sameLayout = data && data.heatmap.length === next.heatmap.length;
+      data = next; lastOk = Date.now();
+      $("labels").innerHTML = data.heatmap.map((h) => `<span>${h.label}</span>`).join("");
+      autoPin(); renderMetrics();
+      if (sameLayout) { renderField(); renderOver(); const cols = data.minutes.length;
+        $("axis").innerHTML = [0, 5, 10, cols - 1].map((i) => `<span style="left:${((i + .5) / cols) * 100}%">${hhmm(data.minutes[i])}</span>`).join(""); }
+      else layoutPlot();
+      renderPinned(); syncKoi(data.devices.ids);
+      if (primed) { const labels = Object.fromEntries(data.heatmap.map((h) => [h.key, h.label])); fresh.forEach((r, i) => setTimeout(() => ripple(r, labels[r.row] || r.endpoint), i * 320)); }
+      primed = true;
+      $("live").className = "live"; $("liveText").textContent = "Live · updated " + new Date(data.generatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    } catch {
+      $("live").className = "live lost"; $("liveText").textContent = "Reconnecting…" + (lastOk ? " showing last data" : "");
+    }
+  }
+  new ResizeObserver(() => layoutPlot()).observe($("plot"));
+  tick(); setInterval(tick, 3000);
+})();
+</script>
+</body>
+</html>

@@ -227,3 +227,12 @@ label.check input {
   min-height: auto;
   margin-top: 4px;
 }
+
+#pulse { margin-top: 12px; }
+#open-pulse {
+  display: inline-block; padding: 6px 10px; border: 2px solid #382741; background: #a6f4ce;
+  color: #302039; box-shadow: 2px 2px #382741; font-weight: 600; text-decoration: none;
+}
+#open-pulse:hover, #open-pulse:focus-visible { background: #7be1c7; }
+#try-five ol { margin: 6px 0 0; padding-left: 20px; }
+#try-five li { margin: 4px 0; }

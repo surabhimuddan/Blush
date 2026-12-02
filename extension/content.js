@@ -4,6 +4,8 @@
 globalThis.KP = globalThis.KP || {};
 
 (() => {
+  if (KP.contentLoaded) return; // injected again after an extension reload: keep one copy
+  KP.contentLoaded = true;
   const DEBUG = false;
   const POLL_MS = 400;                 // check + URL poll while waiting
   const MUTATION_THROTTLE_MS = 150;
@@ -164,12 +166,7 @@ globalThis.KP = globalThis.KP || {};
     const s = run.step;
     if (!s) return;
     const r = KP.verify.run(s.check, { startUrl: s.startUrl, reloaded: false, expected: expectedRepo() }, s.checkArgs);
-    if (r.passed) {
-      s.ready = true;
-      clearWatch();
-      KP.overlay.say("Click Blush or press Enter for the next step.");
-      return;
-    }
+    if (r.passed) { stepPassed(); return; } // the right click was made: move on by itself
 
     // An error on the page (e.g. name taken): stay on the same control, explain.
     if (r.detail === "name_taken" && s.errorShown !== r.detail) { s.errorShown = r.detail; KP.overlay.say(NAME_TAKEN_TEXT); }
@@ -482,6 +479,13 @@ globalThis.KP = globalThis.KP || {};
       case "STEP_RESULT": onStepResult(p); sendResponse({ ok: true }); return;
       case "ROUTE_REPLAY": onRouteReplay(p); sendResponse({ ok: true }); return;
       case "TASK_RESUME": onResume(p); sendResponse({ ok: true }); return;
+      case "BLUSH_POINT_UP": {
+        const text = clean(p.text, MAX_TEXT);
+        stopRun();
+        if (text) KP.overlay.pointUp(text);
+        sendResponse({ ok: !!text });
+        return;
+      }
       case "BLUSH_SAY": {
         const text = clean(p.text, MAX_TEXT);
         if (text) blushSay(text); // the user asked from the panel, so this is allowed when passive

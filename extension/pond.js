@@ -174,6 +174,7 @@
   }
 
   function stop(message) {
+    stopVoice();
     const wasRunning = requestId || guiding || KP.guideActive?.();
     requestId = null;
     guiding = false;
@@ -224,7 +225,7 @@
       const needsToken = result?.error === "missing_token" || result?.error === "token_rejected";
       if (needsToken) show("Save a valid demo token to start guiding.", true);
       else if (result?.error === "guide_limit") show("The demo backend is busy or has reached its limit.");
-      else show("Blush couldn’t start this route. Check the page and try again.");
+      else show(result?.message || "Blush couldn’t start this route. Check the page and try again.");
     } catch {
       if (requestId === id) show("Blush lost the extension connection. Refresh this tab and try again.");
     } finally {
@@ -286,6 +287,119 @@
       window.speechSynthesis.speak(speech);
     },
   );
+
+  // ---------- Voice: talk to Blush, and she answers in the ElevenLabs voice ----------
+  let voiceMode = false;
+  let recognizer = null;
+  let audioCtx = null;
+  let audioSource = null;
+  let voiceTurn = 0;
+
+  function stopAudio() {
+    voiceTurn++;
+    try { audioSource?.stop(); } catch { /* already ended */ }
+    audioSource = null;
+    window.speechSynthesis?.cancel();
+  }
+
+  function stopVoice() {
+    voiceMode = false;
+    try { recognizer?.abort(); } catch { /* not listening */ }
+    recognizer = null;
+    stopAudio();
+    voice.setAttribute("aria-pressed", "false");
+  }
+
+  function browserVoice(text) {
+    if (!window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  }
+
+  // ElevenLabs audio comes back as base64 from the extension. It is decoded with
+  // Web Audio, so a page's media rules can't block it; the browser voice is the fallback.
+  async function speak(text) {
+    if (!text) return;
+    stopAudio();
+    const turn = voiceTurn;
+    try {
+      const reply = await chrome.runtime.sendMessage({ type: "BLUSH_VOICE", payload: { hint: text } });
+      if (turn !== voiceTurn) return;
+      if (!reply?.ok || !reply.audioBase64) throw new Error(reply?.reason || "voice unavailable");
+      const bytes = Uint8Array.from(atob(reply.audioBase64), (c) => c.charCodeAt(0));
+      audioCtx ||= new AudioContext();
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+      const buffer = await audioCtx.decodeAudioData(bytes.buffer);
+      if (turn !== voiceTurn) return;
+      audioSource = audioCtx.createBufferSource();
+      audioSource.buffer = buffer;
+      audioSource.connect(audioCtx.destination);
+      audioSource.start();
+    } catch {
+      if (turn === voiceTurn) browserVoice(text);
+    }
+  }
+
+  function listen() {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) return show("Voice input isn’t available in this browser. Type your goal instead.");
+    if (recognizer) {
+      try { recognizer.stop(); } catch { /* ended */ }
+      return;
+    }
+    stopAudio();
+    audioCtx ||= new AudioContext(); // unlocked by this click, ready for her replies
+    const rec = new Recognition();
+    recognizer = rec;
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    let heard = "";
+    voice.setAttribute("aria-pressed", "true");
+    show("Listening… say what you want to do.");
+
+    rec.onresult = (event) => {
+      heard = Array.from(event.results).map((r) => r[0].transcript).join(" ").trim();
+      show("“" + heard + "”");
+    };
+    rec.onerror = (event) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        show("Allow the microphone for this site (the icon in the address bar), then press the mic again.");
+      } else if (event.error === "no-speech") {
+        show("I didn’t hear anything. Press the mic and try again.");
+      } else if (event.error !== "aborted") {
+        show("Voice input stopped: " + event.error + ".");
+      }
+    };
+    rec.onend = () => {
+      recognizer = null;
+      if (!heard) {
+        if (!voiceMode) voice.setAttribute("aria-pressed", "false");
+        return;
+      }
+      voiceMode = true;
+      voice.setAttribute("aria-pressed", "true");
+      input.value = heard;
+      if (guiding || requestId) stop();
+      voiceMode = true;
+      voice.setAttribute("aria-pressed", "true");
+      void guide(heard);
+    };
+    try {
+      rec.start();
+    } catch {
+      recognizer = null;
+      voice.setAttribute("aria-pressed", String(voiceMode));
+      show("Couldn’t start the microphone. Press the mic again.");
+    }
+  }
+
+  const voice = control(
+    "Talk to Blush",
+    "M6 1H10V9H6Z M4 6H5V9H6V10H10V9H11V6H12V10H11V11H9V13H11V14H5V13H7V11H5V10H4Z",
+    listen,
+  );
+  voice.setAttribute("aria-pressed", "false");
 
   control("Repeat step", "M6 2V6H12L14 8V13H12V9H6V13L1 8Z", () => {
     if (!KP.repeatGuide?.()) show("Start guidance first.");
@@ -393,7 +507,10 @@
       return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height * 0.68 };
     },
 
-    noteStep(hint) { currentHint = hint; },
+    noteStep(hint) {
+      currentHint = hint;
+      if (voiceMode) void speak(hint);
+    },
 
     finishGuide() {
       requestId = null;

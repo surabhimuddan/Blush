@@ -971,6 +971,37 @@ globalThis.KP = globalThis.KP || {};
     startLoop();
   }
 
+  // The next step is in another tab: swim up to the top edge, toward Chrome's
+  // tab bar and its + button, and wait there with the message. No timeout.
+  function pointUp(text) {
+    gen++;
+    stopped = false;
+    clearTimeout(visitTimer);
+    ensureUI();
+    target = null;
+    curRect = null;
+    ringGoal = 0;
+    ringAlpha = 0;
+    hideBubble();
+    const spot = clampFish({ x: Math.max(HW + 20, Math.min(viewW() * 0.4, 520)), y: HH + 12 });
+    if (reduced()) {
+      pos = spot;
+      phase = "free";
+      showBubble(text);
+    } else {
+      const origin = KP.pond?.origin();
+      if (!pos) pos = origin ? clampFish(origin) : { x: viewW() - HW - 40, y: viewH() - HH - 60 };
+      faceToward(spot.x);
+      startTween(performance.now(), () => spot, SWIM_MS, true, () => {
+        phase = "free";
+        if (!reduced()) hopStart = performance.now();
+        showBubble(text);
+      });
+      tween.guide = false;
+    }
+    startLoop();
+  }
+
   function leave() {
     if (!ui || stopped) return;
     hideBubble();
@@ -1008,6 +1039,7 @@ globalThis.KP = globalThis.KP || {};
     say,
     celebrate,
     visit,
+    pointUp,
     nudge,
     stop,
     isActive: () => !!ui && !stopped,
