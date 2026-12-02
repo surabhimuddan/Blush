@@ -1,7 +1,7 @@
 # 🐟 KoiPilot — Guided by Blush ,Your Co-Browsing Koi
 **Shared 21 · wHACKiest 2026 · Track 2 — Beyond the Browser**
 Prarthana had the instructions open during a Google Cloud Arcade lab and still couldn’t find the button she needed. Blush is our idea for that moment. Tell her what you want to do, and a tiny pink pixel fish swims over to the next control. You make the click. Blush checks what happened and remembers the steps once the task succeeds.
-**Project stage:** Working prototype. The Chrome extension runs on live sites, the AWS backend (API Gateway, Lambda, DynamoDB) is deployed, and verified routes replay with zero planning calls.
+**Project stage:** Working and deployed. The Chrome extension guides on live sites, the AWS backend (API Gateway, Lambda, DynamoDB) is live, verified routes replay with zero planning calls, and Pond Pulse monitors every request in real time.
 
 <!-- whack:start id=snapshot -->
 ## At a glance
@@ -21,70 +21,204 @@ Prarthana had the instructions open during a Google Cloud Arcade lab and still c
 <!-- whack:facts=1e5d299bce31 -->
 <!-- whack:end id=snapshot -->
 
-## What makes a route worth remembering?
-Imagine asking Blush to help create a GitHub repository. You enter a name, click **Create**, and GitHub says the name is taken. Blush should stay beside the name field. The completed-run counter should still read **0**.
-Once the new repository page shows the owner and name you chose, Blush can count the run and save the route. The next person can follow those steps in a fresh browser profile and pick their own name. A successful replay should take **zero new planning calls**.
-## What we’re building
-| Feature | What you’ll see |
+## What KoiPilot does
+
+| Feature | What you see |
 |---|---|
-| Type or speak a goal | Open Blush and type a request or tap the mic. Typing stays available if the microphone is blocked. |
-| Follow the fish | Blush circles a live control and explains the step in a speech bubble. You keep the mouse and keyboard. |
-| Check the result | An error keeps the current step open. Each supported task has a specific result the extension can check on screen. |
-| Reuse a verified route | Blush looks for a route that matches the website, task, and starting screen. A badge shows how many runs reached the finish line. |
-| Hear a hint | An optional spoken hint gives a landmark such as “Under Account, choose Returns.” You can mute it or ask to hear it again. |
-The page reader is designed for use across websites. For the prototype, we’ll test two finish lines: **creating a GitHub repository** and **finding a public store’s return policy**. For the store task, the policy section itself must be visible. Following pasted tutorials and repairing a route after a site changes are stretch goals.
+| **Type, speak or chain goals** | Type a goal in the floating pond or the side panel, or press 🎤 and say it. Several goals in one line (“open my profile, then open notifications”) run one after another. |
+| **Follow the fish** | Blush swims to the exact control, circles it and explains the step in a speech bubble. You make every click. |
+| **Automatic next step** | After the right click, the extension checks the result on the page and moves on by itself. A wrong click or an error keeps the step open. |
+| **Knows, doesn’t guess** | The planner sees the page title, path, headings, open dialogs, link targets and an optional marked screenshot. It says “You’re already there” when the goal is on screen and never picks footer or legal links. |
+| **Across tabs and sites** | If the next part is on another website, Blush swims up toward Chrome’s tab bar and asks you to open it with **+**. She waits in the new tab and carries on there. |
+| **Verified routes, zero AI on replay** | A finished task is saved as a verified route in DynamoDB. The next run of the same goal replays it with **0 planning calls**. |
+| **Blush’s voice** | 🔊 Listen (side panel) or voice mode (🎤 in the pond) reads each step aloud with ElevenLabs, falling back to the browser voice. |
+| **Pond Pulse** | A live observability dashboard for judges: requests per minute, errors, latency, active devices, a smooth activity heatmap, ripples for every request. |
+
+## Tech stack, layer by layer
+
+| Layer | Technology | What it does in KoiPilot |
+|---|---|---|
+| Client | **Chrome extension, Manifest V3** (JavaScript, HTML, CSS) | Floating pond UI, side panel, on-page guide, service worker |
+| Client | Chrome APIs: `sidePanel`, `storage`, `scripting`, `tabs`, `captureVisibleTab` | Per-tab run state, injecting the guide, following tabs, marked screenshots |
+| Client | **HTML Canvas** + pixel sprite sheet | Blush’s swim animation, the pond artwork, screenshot markers |
+| Client | **Web Speech API** | Speech-to-text for 🎤 goals, fallback text-to-speech |
+| Client | **Web Audio API** | Plays ElevenLabs audio inside any page without being blocked by the site |
+| API | **Amazon API Gateway** (HTTP API) | Public HTTPS entry for `/path`, `/next`, `/complete`, `/ask`, `/voice`, `/health` |
+| Compute | **AWS Lambda** (Node.js 22, ES modules) | Router, step planner, route memory, voice, metrics |
+| Compute | **Lambda Function URL** | Serves the read-only Pond Pulse dashboard and `/metrics` |
+| Data | **Amazon DynamoDB** (single table) | Verified routes, run counters, daily usage budgets, per-minute Pond Pulse events |
+| Secrets | **AWS Systems Manager Parameter Store** (SecureString) | Demo token, Groq key, ElevenLabs key. Nothing secret is in Git or the extension |
+| Infra | **AWS SAM** (`template.yaml`) | Infrastructure as code for the API, function, table and role |
+| AI | **Groq** · `openai/gpt-oss-120b` | Main step planner (reasoning model, JSON output) |
+| AI | **Groq** · `openai/gpt-oss-20b`, `meta-llama/llama-4-scout-17b-16e-instruct` | Fallbacks when the main model is busy; Scout reads the marked screenshot |
+| AI | **ElevenLabs** · `eleven_flash_v2_5` | Blush’s spoken hints |
+| Tooling | Node.js scripts, Git hooks, **GitHub Actions** | wHACKiest commit classifier and this auto-updating README |
+
 ## How it works
-1. The Chrome extension reads relevant visible buttons, links, and labelled fields. It gives each one a temporary ID for the current screen.
-2. Through API Gateway, Lambda asks DynamoDB for a matching verified route. When it needs a new step, it asks a language model (served through Groq, swappable for Amazon Bedrock) to choose among the visible controls.
-3. The extension checks the returned ID, moves the fish, and displays the hint. With sound enabled, ElevenLabs reads the hint aloud.
-4. The user acts. The extension checks the expected result locally. After the finish line is reached, Lambda records that run once, even if the browser retries the request.
+
+### 1. Reading the page
+`page-reader.js` scans the visible buttons, links, fields and menus. Each control gets a temporary id plus its role, label, nearby heading, page region, same-site link target and a hint such as “opens menu” or “current page”. It also reports the page title, path, headings and any open dialog. Typed field values are never read.
+
+### 2. Looking for a verified route
+The service worker (`background-core.js`) asks `POST /path` for a route that matches the site, the task and the starting screen. If one exists, Blush replays it step by step and checks each step locally, with no AI call at all.
+
+### 3. Planning a new step
+With no saved route, `POST /next` sends the goal, the page facts, what changed since the last click, the plan so far and the list of controls. If “Let Blush see the screen” is on, it also sends a screenshot where every control has a numbered box and password fields are painted over. `planner.mjs` then:
+1. uses a scripted path for well-known tasks (creating a GitHub repository);
+2. asks the main model to check whether the goal is **already done**, or to pick **one** control, write the hint, choose a check and keep a short plan;
+3. moves to the next model if one is busy, then to keyword and profile-menu fallbacks, so a busy AI never stops Blush;
+4. rejects footer, privacy and cookie links unless the goal names them;
+5. returns `openSite` when the next part lives on another website.
+
+### 4. Guiding and verifying
+`overlay.js` swims Blush to the control, `content.js` watches the page, and `verifiers.js` checks the expected result (menu opened, page changed, text visible, field filled, repository created). A passed check moves to the next step automatically. A failed check keeps the step and explains what happened.
+
+### 5. Saving and reusing
+When the finish line is verified, `POST /complete` stores the route once (retries use the same run id). The next person’s run gets it from `POST /path` and replays it with **0 planning calls**. If the page has changed, Blush repairs the route with a new planning step.
+
+### 6. Goals, tabs and voice
+- **Goal queue:** one line with several goals is split by commas, “then” or numbers. Each goal starts where the last one finished.
+- **Journeys:** a task follows tabs it opened, and Blush asks before moving to an unrelated tab. When another site is needed, she swims up to the tab bar and waits for the new tab.
+- **Voice:** `/voice` turns a hint into ElevenLabs audio. Daily budgets in DynamoDB protect the free-tier credits.
+
+### 7. Pond Pulse monitoring
+Every real request to the app endpoints is timed on the server and logged once in DynamoDB with a request id, an action id, the endpoint, the status, the duration and a hashed device id. Steps replayed inside the extension are logged as local events. `GET /metrics` computes everything from those records. The dashboard polls every 3 seconds and never counts its own traffic.
+
+## Workflow architecture
+
+### System
+
+```mermaid
+flowchart LR
+  user([You]) --> pond["Floating pond<br/>pond.js · 🎤 · Guide me"]
+  user --> panel["Side panel<br/>goal queue · Listen · Stop"]
+  pond --> sw
+  panel --> sw
+  subgraph Chrome extension
+    sw["Service worker<br/>background-core.js<br/>run state · queue · journeys"]
+    page["Page scripts<br/>page-reader · content · verifiers · overlay"]
+    sw <--> page
+  end
+  sw -->|"HTTPS + demo token"| api["API Gateway"]
+  api --> fn["Lambda<br/>index.mjs → app.mjs"]
+  fn --> planner["planner.mjs"]
+  planner --> groq{{"Groq<br/>gpt-oss-120b · 20b · Llama 4 Scout"}}
+  fn --> voice["voice.mjs"] --> eleven{{"ElevenLabs"}}
+  fn --> db[("DynamoDB<br/>routes · budgets · pulse events")]
+  fn --> ssm[("SSM Parameter Store<br/>keys and token")]
+  judge([Judge]) --> url["Lambda Function URL"] --> dash["Pond Pulse<br/>/dashboard · /metrics"]
+  dash --> db
+```
+
+### One guided task
+
+```mermaid
+sequenceDiagram
+  participant U as You
+  participant E as Extension
+  participant L as Lambda
+  participant D as DynamoDB
+  participant G as Groq
+  U->>E: "open accessibility settings"
+  E->>E: read visible controls and page facts
+  E->>L: POST /path
+  L->>D: look up verified route
+  alt route found
+    D-->>L: saved steps
+    L-->>E: route
+    loop each saved step
+      E->>U: Blush points
+      U->>E: click
+      E->>E: check result locally (no AI)
+    end
+  else no route yet
+    loop until the goal is reached
+      E->>L: POST /next (controls, page facts, plan)
+      L->>G: choose one control
+      G-->>L: control, hint, check
+      L-->>E: step
+      E->>U: Blush points
+      U->>E: click
+      E->>E: check result, move on
+    end
+    E->>L: POST /complete
+    L->>D: save verified route
+  end
+```
+
+### Pond Pulse data flow
+
+```mermaid
+flowchart LR
+  ext["Extension request<br/>X-Blush-Action · X-Blush-Device"] --> fn["Lambda<br/>times the request"]
+  fn --> ev[("DynamoDB<br/>PULSE#minute events")]
+  rep["Replayed step<br/>(no backend call)"] -->|/telemetry| ev
+  ev --> m["GET /metrics<br/>req/min · errors · P95 · devices · heatmap"]
+  m --> d["Dashboard<br/>polls every 3 s"]
+```
+
 ## Run it
 
-You’ll need **desktop Chrome**. The backend is already deployed on AWS.
+You need **desktop Chrome**. The backend is already deployed on AWS.
 
-1. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the `extension` folder.
-2. Open the extension’s **service worker** console once and save the demo token: `await chrome.storage.local.set({ demoToken: "…" })`. The token is the value of the SSM parameter `/blush/demo-token`.
-3. Open any site, for example github.com, refresh the tab, open the KoiPilot side panel, type a goal such as **create a new repo** or **open accessibility settings**, and press **Start**.
-4. Follow Blush. She circles each control and you make every click. When the finish line is verified, the route is saved, and the next run replays it with **0 planning calls**.
+1. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the `extension` folder.
+2. Save the demo token once: open the KoiPilot side panel (right-click the icon → **Open side panel**) → **Settings**, paste the token and save. The value is the SSM parameter `/blush/demo-token`.
+3. Open any website, for example github.com, and refresh the tab.
+4. Click the KoiPilot icon for the floating pond, or use the side panel. Type a goal such as **open accessibility settings**, or several goals in one line, and press **Guide me** / **Start**.
+5. Follow Blush. You make every click; she checks each one and moves on.
 
-**Offline demo shop:** run `node backend/mock.mjs`, open <http://127.0.0.1:8787/shop>, and ask Blush to find the return policy.
+**Pond Pulse:** the side panel’s **Open Pond Pulse** button opens the live dashboard (route `/dashboard` on the Lambda Function URL).
 
-After changing extension code, reload it on `chrome://extensions` and refresh the tab.
+**Offline demo shop:** run `node backend/mock.mjs`, open <http://127.0.0.1:8787/shop> and ask Blush to find the return policy.
+
+After changing extension code, reload it on `chrome://extensions`. Already-open tabs reconnect by themselves on the next goal.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
-| `extension/manifest.json`, `background.js`, `config.js` | Chrome permissions, per-tab run state, the only code that calls the backend |
-| `extension/page-reader.js`, `content.js`, `verifiers.js` | Read visible controls (role, label, link target, hints), run guide steps, verify outcomes locally |
-| `extension/overlay.js`, `overlay.css`, `assets/` | Draw Blush, the ring and the speech bubble |
-| `extension/panel.html`, `panel.js`, `panel.css` | Side panel: goal entry, Ask, Repeat, Stop, Listen |
-| `backend/aws/` | Lambda router (`app.mjs`), step planner (`planner.mjs`), model calls through Groq (`bedrock.mjs`), DynamoDB route memory (`routes.mjs`), ElevenLabs voice (`voice.mjs`), SAM template |
-| `backend/mock.mjs`, `fixtures/store.html` | Offline demo shop and mock API |
-| `tools/whack/`, `.githooks/`, `.github/workflows/` | wHACKiest Brownie Challenge: commit classifier hooks and the README Action |
+| `extension/manifest.json`, `config.js` | Permissions and the backend address |
+| `extension/background.js` | Icon click opens the floating pond |
+| `extension/background-core.js` | Service worker: per-tab runs, planner calls, goal queue, journeys across tabs, voice, Pond Pulse headers |
+| `extension/page-reader.js`, `content.js`, `verifiers.js` | Read visible controls and page facts, run each step, verify results locally |
+| `extension/overlay.js`, `overlay.css`, `assets/` | Blush’s swim, ring, speech bubble and the swim-up for a new tab |
+| `extension/pond.js`, `pond-art.js`, `pond-worker.js` | Floating pixel pond: goal box, 🎤 voice mode, questions |
+| `extension/panel.html`, `panel.js`, `panel.css` | Side panel: goals, mic, Listen, Stop, plan, journey, settings, Open Pond Pulse |
+| `extension/options.html`, `mic-setup.html` | Token options page and one-time microphone permission |
+| `backend/aws/index.mjs`, `app.mjs` | Lambda entry, request timing, router and auth |
+| `backend/aws/planner.mjs`, `bedrock.mjs`, `guidance.mjs` | Step planning and Groq model calls |
+| `backend/aws/routes.mjs` | DynamoDB route memory, run counters and daily budgets |
+| `backend/aws/voice.mjs` | ElevenLabs text-to-speech |
+| `backend/aws/metrics.mjs`, `dashboard.html` | Pond Pulse metrics and dashboard |
+| `backend/aws/template.yaml` | AWS SAM template |
+| `backend/mock.mjs`, `fixtures/` | Offline demo shop and mock API |
+| `tools/whack/`, `.githooks/`, `.github/workflows/` | Commit classifier hooks and the README Action |
 | `docs/PROBLEM_STATEMENT.md` | The problem we are solving |
 
 ## Cloud API
 
 | Method and route | Purpose |
 |---|---|
-| `GET /health` | Confirm the deployed backend is reachable |
-| `POST /path` | Look up a verified route for the current site, task, and starting screen |
-| `POST /next` | Return a visible control ID, a hint, and an expected check for a new step |
-| `POST /complete` | Record a verified run using its unique run ID |
-| `POST /ask` | Answer a short question about the current site |
-| `POST /voice` | Return audio for an approved guide hint |
+| `GET /health` | Backend is reachable |
+| `POST /path` | Find a verified route for the site, task and starting screen |
+| `POST /next` | Plan one step: control id, hint, check, plan, or “already done” / “open this site” |
+| `POST /complete` | Save a verified route once per run id |
+| `POST /ask` | Answer a short question about the current page |
+| `POST /voice` | ElevenLabs audio for a hint |
+| `GET /dashboard`, `GET /metrics` | Pond Pulse page and live numbers (Function URL, read-only) |
+| `POST /telemetry` | Steps replayed inside the extension (not counted as app traffic) |
 
-Every POST needs `Authorization: Bearer <demo token>`. Lambda reads `ROUTES_TABLE`, `AI_MODEL_ID` (Groq model, default `openai/gpt-oss-120b`), `AI_KEY_PARAMETER`, `BEDROCK_CALL_LIMIT` (cap on model calls), `DEMO_TOKEN_PARAMETER_NAME`, `ELEVENLABS_KEY_PARAMETER`, `ELEVENLABS_VOICE_ID` and `ELEVENLABS_CALL_LIMIT`. Keys live in AWS Systems Manager Parameter Store, never in Git or the extension.
+App routes need `Authorization: Bearer <demo token>`. Keys live in SSM Parameter Store, never in Git or the extension.
 
 ## Privacy and user control
-The shared route stores which control to use, what to check, and the order of the steps. Website form values stay out of shared routes and planner requests. The extension compares the requested GitHub owner and name locally. Goals and relevant control labels can go to the planner. Chrome may use an online service for speech recognition, and ElevenLabs receives the hint text when spoken guidance is enabled. The user makes every click and chooses every form value.
+Blush never clicks for you and never reads what you type into fields. Shared routes store which control to use, what to check and the step order, never form values. Planner requests carry the goal, control labels and page structure; the optional screenshot paints typed fields over before it leaves the browser. Pond Pulse shows only endpoints, timings and a hashed device id: no questions, page content, URLs, credentials or raw ids.
+
 ## Team
 | Member | Build responsibilities |
 |---|---|
-| **Prarthana S.** | Chrome extension, page reader, fish animation, microphone input, and local finish-line checks |
-| **Surabhi** | AWS API, step planning, DynamoDB route memory, and ElevenLabs output |
-Our first shared test is small: Prarthana sends the controls from a page, Surabhi returns one ID and a hint, and Blush swims to that control. Then we test a failed attempt, a verified success, and replay in a second browser before adding voice and stretch features.
+| **Prarthana S.** | Chrome extension, floating pond UI, page reader, fish animation, local result checks |
+| **Surabhi** | AWS backend, step planning, DynamoDB route memory, ElevenLabs voice, Pond Pulse |
+
 
 <!-- whack:start id=problem -->
 ## The problem
